@@ -1367,6 +1367,11 @@ const POSTS = ["SO","SS","SG","FSG","CO"];
 const POST_FULL = {SO:"Security Officer", SS:"Security Supervisor", SG:"Male Security Guard", FSG:"Female Security Guard", CO:"Computer Operator"};
 const MONTH_NAMES = ["January","February","March","April","May","June","July","August","September","October","November","December"];
 const EXAM_TYPES = ["Pre SOP","Post SOP","Pre Psara","Post Psara","Pre OJT","Post OJT","Human rights","Other"];
+/* Pre OJT / Post OJT exams are LINK-ONLY: they never appear on a security person's month list.
+   The admin generates a link per exam (Months & Exams -> month -> "Link") and shares it only with
+   that month's new joiners. Opening the link takes the person (after login/register) straight to the exam. */
+const LINK_ONLY_TYPES = ["Pre OJT","Post OJT"];
+function isLinkOnlyExam(ex){ return !!ex && LINK_ONLY_TYPES.includes(ex.examType); }
 
 /* =========================================================
    Supabase-backed storage.
@@ -1469,7 +1474,7 @@ const Q_LOADED = {}, Q_ERR = {}; let QLOAD_BUSY = false;
 function guardRequiredExamIds(){
   if(!SESSION || SESSION.role!=='guard' || !S) return [];
   let ids = [];
-  if(S.screen==='guard-month') ids = examsForMonth(S.monthId).map(e=>e.id);
+  if(S.screen==='guard-month') ids = guardExamsForMonth(S.monthId).map(e=>e.id);
   else if(S.screen==='guard-exam-lang' || S.screen==='guard-exam-run') ids = [S.examId];
   else if(S.screen==='guard-review'){ const a = DB.attempts.find(x=>x.id===S.attemptId); if(a) ids = [a.examId]; }
   const now = Date.now();
@@ -2362,7 +2367,7 @@ function leaveExamResult(screen, extra){
   while(HISTORY.length && HISTORY[HISTORY.length-1].screen==='guard-exam-run'){
     HISTORY.pop();
   }
-  if(screen==='guard-month' && HISTORY.length && HISTORY[HISTORY.length-1].screen==='guard-month'){
+  if((screen==='guard-month' || screen==='guard-dashboard') && HISTORY.length && HISTORY[HISTORY.length-1].screen===screen){
     HISTORY.pop();
   }
   S = Object.assign({screen}, extra||{});
@@ -2424,6 +2429,8 @@ function monthsSorted(){
   });
 }
 function examsForMonth(monthId){ return DB.exams.filter(e=>e.monthId===monthId).sort((a,b)=>a.createdAt-b.createdAt); }
+/* what a security person sees in a month: everything EXCEPT link-only (Pre/Post OJT) exams */
+function guardExamsForMonth(monthId){ return examsForMonth(monthId).filter(e=>!isLinkOnlyExam(e)); }
 function questionsForExam(examId){ return DB.questions.filter(q=>q.examId===examId).sort((a,b)=>a.order-b.order); }
 /* Security-person side must only ever see questions the admin has explicitly
    marked "Done" (published). Questions created before this feature existed
@@ -2458,7 +2465,7 @@ function masterDataExamsToCheck(){
   const monthsAll = monthsSorted();
   const selMonthRec = monthsAll.find(m=>m.monthNum===S.mdMonthNum && m.year===S.mdYear) || null;
   const examsInMonth = selMonthRec ? examsForMonth(selMonthRec.id) : [];
-  const examsToCheck = S.mdExamType ? examsInMonth.filter(e=>e.examType===S.mdExamType) : examsInMonth;
+  const examsToCheck = S.mdExamType ? examsInMonth.filter(e=>e.examType===S.mdExamType) : examsInMonth.filter(e=>!isLinkOnlyExam(e));
   return { selMonthRec, examsInMonth, examsToCheck };
 }
 /* A guard counts as "Attend" only if they attempted every exam currently in
@@ -2858,6 +2865,7 @@ function screenGuardAuth(){
       <div class="tab ${tab==='login'?'active':''}" data-tab="login">Login</div>
       <div class="tab ${tab==='register'?'active':''}" data-tab="register">Register (first time)</div>
     </div>
+    ${ojtAuthNotice()}
     ${S.formError?`<div class="error-box">${esc(S.formError)}</div>`:''}
     ${tab==='login' ? `
       <form id="loginForm">
@@ -2925,7 +2933,7 @@ function bindGuardAuth(){
       if(existing) Object.assign(existing, guard); else DB.guards.push(guard);
       setSession({role:'guard', mobile, name: guard.name, gatePass: guard.gatePass, post: guard.post});
       await loadAllData();
-      enterApp('guard-dashboard');
+      await afterGuardAuth();
     });
   });
   const rf = document.getElementById('regForm');
@@ -2954,7 +2962,7 @@ function bindGuardAuth(){
       DB.guards.push(guard);
       setSession({role:'guard', mobile, name: guard.name, gatePass: guard.gatePass, post: guard.post});
       await loadAllData();
-      enterApp('guard-dashboard');
+      await afterGuardAuth();
     });
   });
 }
@@ -2970,7 +2978,7 @@ function screenGuardDashboard(){
   </div>
   ${months.length===0 ? emptyState('empty','No month has been set yet','The admin will add this month\'s exams soon. Please check back later.') :
   `<div class="grid">${months.map(m=>{
-    const exams = examsForMonth(m.id);
+    const exams = guardExamsForMonth(m.id);
     const unseenCount = exams.filter(ex=>!ex.locked && !seen.includes(ex.id)).length;
     const locked = !!m.locked;
     return `<div class="tile ${locked?'tile-locked':''}" data-month="${m.id}" ${locked?'data-locked="1"':''}>
@@ -2989,7 +2997,7 @@ function bindGuardDashboard(){
     const monthId = el.getAttribute('data-month');
     const g = findGuard(SESSION.mobile);
     if(g){
-      const exIds = examsForMonth(monthId).filter(e=>!e.locked).map(e=>e.id);
+      const exIds = guardExamsForMonth(monthId).filter(e=>!e.locked).map(e=>e.id);
       const newSeen = Array.from(new Set([...(g.seenExams||[]), ...exIds]));
       if(newSeen.length !== (g.seenExams||[]).length){
         g.seenExams = newSeen;
@@ -3014,7 +3022,7 @@ function screenGuardMonth(){
     if(a && !a.approvedRetake) return 1;
     return 0;
   };
-  const exams = examsForMonth(m.id).map((ex,i)=>({ex,i,r:_rank(ex)}))
+  const exams = guardExamsForMonth(m.id).map((ex,i)=>({ex,i,r:_rank(ex)}))
     .sort((x,y)=>(x.r-y.r)||(x.i-y.i)).map(o=>o.ex);
   return `
   <div class="panel-head"><div><h2>${esc(m.label)}</h2><p>This month's exam sections are listed below.</p></div></div>
@@ -3262,14 +3270,22 @@ function screenResult(){
     <p style="color:var(--muted);font-size:13.5px;">Your score in this exam is ${att.score} out of ${att.total}. This exam is now locked until the admin approves a re-attempt.</p>
     <div style="display:flex;gap:10px;justify-content:center;margin-top:18px;flex-wrap:wrap;">
       <button class="btn btn-primary" data-act2="review">View your answers</button>
-      <button class="btn" data-act2="back">Back to month</button>
+      <button class="btn" data-act2="back">${isLinkOnlyExam(ex)?'Back to home':'Back to month'}</button>
     </div>
   </div>
   </div>`;
 }
 function bindResult(){
-  document.querySelector('[data-act2="back"]').addEventListener('click',()=>leaveExamResult('guard-month',{monthId:S.monthId}));
-  document.querySelector('[data-act2="review"]').addEventListener('click',()=>leaveExamResult('guard-review',{attemptId:S.attemptId, from:'guard-month', monthId:S.monthId}));
+  const _resAtt = DB.attempts.find(a=>a.id===S.attemptId);
+  const _linkOnly = !!(_resAtt && isLinkOnlyExam(examById(_resAtt.examId)));
+  document.querySelector('[data-act2="back"]').addEventListener('click',()=>{
+    if(_linkOnly) leaveExamResult('guard-dashboard');
+    else leaveExamResult('guard-month',{monthId:S.monthId});
+  });
+  document.querySelector('[data-act2="review"]').addEventListener('click',()=>{
+    if(_linkOnly) leaveExamResult('guard-review',{attemptId:S.attemptId, from:'guard-dashboard'});
+    else leaveExamResult('guard-review',{attemptId:S.attemptId, from:'guard-month', monthId:S.monthId});
+  });
   const numEl = document.querySelector('.score-ring .num');
   if(numEl){
     const target = parseInt(numEl.textContent,10) || 0;
@@ -4534,7 +4550,7 @@ function adminMonthDetail(monthId){
   const exams = examsForMonth(monthId);
   return `
   <div class="card">
-    <div class="panel-head"><div><h2>${esc(m.label)}</h2><p>Exam sections for this month.</p></div>
+    <div class="panel-head"><div><h2>${esc(m.label)}</h2><p>Exam sections for this month. <b>Pre OJT / Post OJT</b> exams are link-only: they are hidden from the security persons' month list — use the <b>Link</b> button to share them with this month's new joiners.</p></div>
       <button class="icon-del-btn" type="button" data-delmonth="${m.id}" title="Delete this month" aria-label="Delete month">${icon('trash',16)}</button></div>
     <form id="addExamForm" style="margin-bottom:18px;">
       <div class="field" style="max-width:520px;">
@@ -4561,10 +4577,12 @@ function adminMonthDetail(monthId){
           <div class="field" style="min-width:170px;"><label>Exam type</label><select name="examType">${EXAM_TYPES.concat(ex.examType && !EXAM_TYPES.includes(ex.examType) ? [ex.examType] : []).map(t=>`<option value="${esc(t)}" ${t===ex.examType?'selected':''}>${esc(t)}</option>`).join('')}</select></div>
           <button class="btn btn-primary btn-sm" type="submit">Save</button><button class="btn btn-ghost btn-sm" type="button" data-canceledit="1">Cancel</button></form></div>`;
       }
-      return `<div class="item-row is-click" data-openexam="${ex.id}"><div class="info"><b>${esc(ex.nameEn)}${(ex.nameHi && ex.nameHi.trim() && ex.nameHi.trim()!==(ex.nameEn||'').trim())?' / '+esc(ex.nameHi):''}${typeChip}${langChip}</b><span>${qc} question${qc===1?'':'s'}${dropped}</span></div>
+      const _row = `<div class="item-row is-click" data-openexam="${ex.id}"><div class="info"><b>${esc(ex.nameEn)}${(ex.nameHi && ex.nameHi.trim() && ex.nameHi.trim()!==(ex.nameEn||'').trim())?' / '+esc(ex.nameHi):''}${typeChip}${langChip}</b><span>${qc} question${qc===1?'':'s'}${dropped}</span></div>
       <div class="actions">
+      ${isLinkOnlyExam(ex)?`<button class="btn btn-sm" type="button" data-linkexam="${ex.id}" title="Generate the link for this exam">${icon('doc',14)} Link</button>`:''}
       <button class="lock-toggle ${exLocked?'is-locked':'is-unlocked'}" data-lockexam="${ex.id}" title="${exLocked?'Locked \u2014 click to unlock for security persons':'Unlocked \u2014 click to lock for security persons'}">${icon(exLocked?'lock':'unlock',15)}</button>
       <button class="icon-edit-btn" type="button" data-editexam="${ex.id}" title="Edit exam name and type" aria-label="Edit exam">${icon('edit',14)}</button></div></div>`;
+      return _row + ojtLinkPanel(ex);
     }).join('')}
   </div>`;
 }
@@ -4584,6 +4602,31 @@ function bindAdminMonthDetail(){
       showConfirmToast('Exam section added');
     });
   });
+  document.querySelectorAll('[data-linkexam]').forEach(el=>el.addEventListener('click',(ev)=>{
+    ev.stopPropagation();
+    const id = el.getAttribute('data-linkexam');
+    patch({linkExamId: S.linkExamId===id ? null : id});
+  }));
+  document.querySelectorAll('[data-savebase]').forEach(el=>el.addEventListener('click',(ev)=>{
+    ev.stopPropagation();
+    const v = (document.getElementById('siteBaseInput').value||'').trim();
+    if(v && !/^https?:\/\//i.test(v)){ alert('Address must start with https://'); return; }
+    try{ localStorage.setItem(SITE_BASE_KEY, v); }catch(e){}
+    patch({}); showConfirmToast('Site address saved');
+  }));
+  document.querySelectorAll('[data-copylink]').forEach(el=>el.addEventListener('click',async (ev)=>{
+    ev.stopPropagation();
+    const ex = examById(el.getAttribute('data-copylink')); if(!ex) return;
+    const link = ojtLinkFor(ex);
+    let ok = false;
+    try{ await navigator.clipboard.writeText(link); ok = true; }catch(e){}
+    if(!ok){
+      const inp = document.getElementById('ojtLinkInput');
+      if(inp){ inp.focus(); inp.select(); try{ ok = document.execCommand('copy'); }catch(e){} }
+    }
+    if(ok) showConfirmToast('Link copied'); else alert('Could not copy automatically. Please select the link and copy it manually.');
+  }));
+  document.querySelectorAll('.ojt-link-panel').forEach(el=>el.addEventListener('click',ev=>ev.stopPropagation()));
   document.querySelectorAll('[data-editexam]').forEach(el=>el.addEventListener('click',(ev)=>{ ev.stopPropagation(); patch({editExamId:el.getAttribute('data-editexam')}); }));
   document.querySelectorAll('[data-canceledit]').forEach(el=>el.addEventListener('click',()=>patch({editExamId:null})));
   document.querySelectorAll('[data-editform]').forEach(fm=>fm.addEventListener('submit',e=>{
@@ -5599,8 +5642,115 @@ try{
   if(!_ico){ _ico = document.createElement('link'); _ico.rel='icon'; _ico.setAttribute('data-vses','1'); document.head.appendChild(_ico); }
   _ico.type='image/png'; _ico.href=OFFICIAL_LOGO;
 }catch(e){}
+/* ============ PRE / POST OJT LINK EXAMS ============
+   Link format:  <site>?ojt=<examId>
+   - the id is stored in sessionStorage so it survives login / registration / a reload
+   - after login the person lands directly on that exam (no month list, no other exam shown)
+   - exam locked by admin (or its month locked) => link is "closed" until unlocked        */
+const OJT_KEY = 'vses_pending_ojt';
+function captureOjtParam(){
+  try{
+    const u = new URL(location.href);
+    const v = u.searchParams.get('o') || u.searchParams.get('ojt');
+    if(v){
+      sessionStorage.setItem(OJT_KEY, v);
+      u.searchParams.delete('o'); u.searchParams.delete('ojt');
+      history.replaceState({vsesNav:true}, '', u.pathname + (u.search||'') + u.hash);
+    }
+  }catch(e){}
+}
+function pendingOjt(){ try{ return sessionStorage.getItem(OJT_KEY); }catch(e){ return null; } }
+function clearPendingOjt(){ try{ sessionStorage.removeItem(OJT_KEY); }catch(e){} }
+const SITE_BASE_KEY = 'vses_site_base';
+function siteBase(){
+  let b = ''; try{ b = (localStorage.getItem(SITE_BASE_KEY)||'').trim(); }catch(e){}
+  if(!b && /^https?:/i.test(location.protocol)) b = location.href.split('#')[0].split('?')[0];
+  return b.replace(/\?.*$/,'');
+}
+function ojtCode(ex){ return ex.id.slice(-6); }
+function ojtLinkFor(ex){ const b = siteBase(); return b ? b + '?o=' + ojtCode(ex) : ''; }
+function resolveOjtExam(v){
+  if(!v) return null;
+  return examById(v) || (v.length>=6 ? DB.exams.find(e=>isLinkOnlyExam(e) && e.id.endsWith(v)) : null) || null;
+}
+function ojtAuthNotice(){
+  const id = pendingOjt(); if(!id) return '';
+  const ex = resolveOjtExam(id);
+  const label = (ex && isLinkOnlyExam(ex)) ? ex.examType : 'OJT';
+  return `<div class="info-box">You opened a <b>${esc(label)}</b> exam link. Log in (or register if this is your first time) — your exam will open automatically.</div>`;
+}
+function ojtLinkPanel(ex){
+  if(!isLinkOnlyExam(ex) || S.linkExamId!==ex.id) return '';
+  const link = ojtLinkFor(ex);
+  const m = monthById(ex.monthId);
+  let savedBase = ''; try{ savedBase = localStorage.getItem(SITE_BASE_KEY)||''; }catch(e){}
+  const baseBox = `<div style="margin-top:10px;font-size:12.5px;">
+      <div style="margin-bottom:4px;color:var(--muted);">Site address (short hosted link of this website, e.g. https://vses.netlify.app)</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;"><input type="text" id="siteBaseInput" value="${esc(savedBase)}" placeholder="https://your-site.com/" style="flex:1;min-width:220px;"><button class="btn btn-sm" type="button" data-savebase="1">Save</button></div>
+      ${link?'':'<div style="margin-top:6px;color:var(--red);">This page is opened from a phone/computer file, so a shareable link cannot be made. Host the site online and save its address here.</div>'}
+    </div>`;
+  const msg = `${ex.examType} exam${m?' ('+m.label+')':''} — open this link, log in / register and submit your exam:\n${link}`;
+  const wa = 'https://wa.me/?text=' + encodeURIComponent(msg);
+  const state = (ex.locked || (m && m.locked))
+    ? `<span class="badge badge-locked" style="margin-left:6px;">Closed (locked)</span>`
+    : `<span class="badge badge-done" style="margin-left:6px;">Open</span>`;
+  return `<div class="info-box ojt-link-panel" style="margin:-4px 0 12px;">
+    <b>${esc(ex.examType)} exam link${m?' — '+esc(m.label):''}</b>${state}
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;align-items:center;">
+      <input type="text" readonly id="ojtLinkInput" value="${esc(link)}" placeholder="Save site address below first" onclick="this.select()" style="flex:1;min-width:220px;">
+      ${link?`<button class="btn btn-primary btn-sm" type="button" data-copylink="${ex.id}">Copy link</button>
+      <a class="btn btn-sm" href="${esc(wa)}" target="_blank" rel="noopener">WhatsApp</a>`:''}
+    </div>
+    ${baseBox}
+    <div style="margin-top:8px;font-size:12.5px;color:var(--muted);">Send this link only to the security persons who joined this month. It does not appear on anyone's month list. Use the lock icon to close the link when the exam is over.</div>
+  </div>`;
+}
+async function afterGuardAuth(){
+  const id = pendingOjt();
+  if(id) await openOjtExam(id);
+  else enterApp('guard-dashboard');
+}
+async function openOjtExam(examId){
+  const toDash = ()=>{ clearPendingOjt(); enterApp('guard-dashboard'); };
+  const ex = resolveOjtExam(examId);
+  if(!ex || !isLinkOnlyExam(ex)){ await uiAlert('This exam link is not valid or has been removed.'); return toDash(); }
+  const m = monthById(ex.monthId);
+  const att = latestAttempt(SESSION.mobile, ex.id);
+  HISTORY = []; S = {screen:'guard-dashboard'};
+  try{ history.replaceState({vsesNav:true}, ''); }catch(e){}
+  if(att && !att.approvedRetake){
+    clearPendingOjt();
+    go('guard-review', {attemptId: att.id, from:'guard-dashboard'});
+    return;
+  }
+  if(ex.locked || (m && m.locked)){ await uiAlert('This exam is locked by the admin. Please check back later.'); return toDash(); }
+  delete Q_LOADED[ex.id]; delete Q_ERR[ex.id];
+  await loadGuardQuestions([ex.id]);
+  const qs = publishedQuestionsForExam(ex.id);
+  if(!qs.length){ await uiAlert('Questions could not be loaded (or none are published yet). Please check your internet and open the link again.'); return toDash(); }
+  clearPendingOjt();
+  const base = {examId: ex.id, monthId: ex.monthId};
+  if(ex.qLang && ex.qLang!=='both') go('guard-exam-run', Object.assign({}, base, {lang: ex.qLang, answers: new Array(qs.length).fill(null)}));
+  else go('guard-exam-lang', base);
+}
+/* called once at boot, before the first render */
+async function startPendingOjt(){
+  const id = pendingOjt();
+  if(!id) return false;
+  if(SESSION && SESSION.role==='admin') return false; // admin just sees the admin panel
+  if(SESSION && SESSION.role==='guard'){
+    const who = SESSION.name || SESSION.mobile;
+    const same = await uiConfirm('You are logged in as ' + who + '. Continue this exam as ' + who + '?\n\nPress Cancel to log in with a different mobile number.');
+    if(same){ await openOjtExam(id); return true; }
+    clearSession();
+  }
+  HISTORY = [];
+  S = {screen:'guard-auth', authTab:'login'};
+  return true;
+}
+captureOjtParam();
 document.getElementById('app').innerHTML = bootScreen('Loading data…');
-loadAllData().then(loadSiteSettings).then(()=>{
+loadAllData().then(loadSiteSettings).then(()=>startPendingOjt()).then(()=>{
   render();
   startLiveSync();
 }).catch(err=>{
