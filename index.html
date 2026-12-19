@@ -206,6 +206,11 @@ main{flex:1;padding:32px 0 60px;}
 .error-box{background:var(--red-soft);border:1px solid var(--red);color:#ffb3b7;padding:10px 13px;border-radius:var(--radius-sm);font-size:13px;margin-bottom:16px;}
 .info-box{background:var(--amber-soft);border:1px solid var(--amber);color:var(--text);padding:10px 13px;border-radius:var(--radius-sm);font-size:13px;margin-bottom:16px;}
 
+/* ---- My previous exams: month-wise groups ---- */
+.myex-month{margin-bottom:22px;}
+.myex-month-head{display:flex;align-items:center;gap:10px;margin:0 0 10px;}
+.myex-month-head h3{margin:0;font-size:16px;}
+.myex-month-head .month-icon{width:30px;height:30px;border-radius:8px;background:var(--panel-2);display:flex;align-items:center;justify-content:center;color:var(--amber);}
 /* ---- month/exam grid ---- */
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:14px;}
 .tile{
@@ -2428,6 +2433,31 @@ function monthsSorted(){
     return a.createdAt-b.createdAt;
   });
 }
+/* Security-person side: current month always on top, then newest -> oldest.
+   Months/exams locked by the admin are hidden from the security person completely. */
+function monthsForGuard(){
+  const now = new Date(), cy = now.getFullYear(), cm = now.getMonth();
+  const key = m => (m.year!=null?m.year:0)*12 + (m.monthNum!=null?m.monthNum:0);
+  return DB.months.filter(m=>!m.locked).sort((a,b)=>{
+    const ac = (a.year===cy && a.monthNum===cm) ? 1 : 0, bc = (b.year===cy && b.monthNum===cm) ? 1 : 0;
+    if(ac!==bc) return bc-ac;
+    if(key(a)!==key(b)) return key(b)-key(a);
+    return (b.createdAt||0)-(a.createdAt||0);
+  });
+}
+/* same ordering but including locked months (used only for the history list) */
+function monthsForGuardAll(){
+  const now = new Date(), cy = now.getFullYear(), cm = now.getMonth();
+  const key = m => (m.year!=null?m.year:0)*12 + (m.monthNum!=null?m.monthNum:0);
+  return DB.months.slice().sort((a,b)=>{
+    const ac = (a.year===cy && a.monthNum===cm) ? 1 : 0, bc = (b.year===cy && b.monthNum===cm) ? 1 : 0;
+    if(ac!==bc) return bc-ac;
+    if(key(a)!==key(b)) return key(b)-key(a);
+    return (b.createdAt||0)-(a.createdAt||0);
+  });
+}
+/* exams a security person may see in a month: not link-only, not locked */
+function guardVisibleExamsForMonth(monthId){ return guardExamsForMonth(monthId).filter(e=>!e.locked); }
 function examsForMonth(monthId){ return DB.exams.filter(e=>e.monthId===monthId).sort((a,b)=>a.createdAt-b.createdAt); }
 /* what a security person sees in a month: everything EXCEPT link-only (Pre/Post OJT) exams */
 function guardExamsForMonth(monthId){ return examsForMonth(monthId).filter(e=>!isLinkOnlyExam(e)); }
@@ -2969,22 +2999,21 @@ function bindGuardAuth(){
 
 /* ============ GUARD DASHBOARD ============ */
 function screenGuardDashboard(){
-  const months = monthsSorted();
+  const months = monthsForGuard();
   const g = findGuard(SESSION.mobile);
   const seen = (g && g.seenExams) || [];
   return `
   <div class="panel-head"><div><h2>Select month</h2><p>Choose a month to see its exam sections.</p></div>
     <button class="btn btn-sm" data-act="myexams">${icon('doc',15)} My previous exams</button>
   </div>
-  ${months.length===0 ? emptyState('empty','No month has been set yet','The admin will add this month\'s exams soon. Please check back later.') :
+  ${months.length===0 ? emptyState('empty','No month is open right now','The admin will unlock this month\'s exams soon. Please check back later.') :
   `<div class="grid">${months.map(m=>{
-    const exams = guardExamsForMonth(m.id);
-    const unseenCount = exams.filter(ex=>!ex.locked && !seen.includes(ex.id)).length;
-    const locked = !!m.locked;
-    return `<div class="tile ${locked?'tile-locked':''}" data-month="${m.id}" ${locked?'data-locked="1"':''}>
-      <div class="tile-top"><div class="month-icon">${icon('calendar',17)}</div>${locked?`<div class="month-lock-badge" title="Locked by admin">${icon('lock',13)}</div>`:(unseenCount>0?`<div class="notif-badge">${icon('bell',13)} ${unseenCount}</div>`:'')}</div>
+    const exams = guardVisibleExamsForMonth(m.id);
+    const unseenCount = exams.filter(ex=>!seen.includes(ex.id)).length;
+    return `<div class="tile" data-month="${m.id}">
+      <div class="tile-top"><div class="month-icon">${icon('calendar',17)}</div>${unseenCount>0?`<div class="notif-badge">${icon('bell',13)} ${unseenCount}</div>`:''}</div>
       <h3>${esc(m.label)}</h3>
-      <div class="sub">${locked?'Locked by admin':`${exams.length} exam section${exams.length===1?'':'s'}`}</div>
+      <div class="sub">${exams.length} exam section${exams.length===1?'':'s'}</div>
     </div>`;
   }).join('')}</div>`}
   `;
@@ -2997,7 +3026,7 @@ function bindGuardDashboard(){
     const monthId = el.getAttribute('data-month');
     const g = findGuard(SESSION.mobile);
     if(g){
-      const exIds = guardExamsForMonth(monthId).filter(e=>!e.locked).map(e=>e.id);
+      const exIds = guardVisibleExamsForMonth(monthId).map(e=>e.id);
       const newSeen = Array.from(new Set([...(g.seenExams||[]), ...exIds]));
       if(newSeen.length !== (g.seenExams||[]).length){
         g.seenExams = newSeen;
@@ -3015,6 +3044,7 @@ function emptyState(iconName,title,sub){
 function screenGuardMonth(){
   const m = monthById(S.monthId);
   if(!m) return emptyState('warn','Month not found','Go back to the dashboard.');
+  if(m.locked) return emptyState('lock','This month is not available','Go back to the dashboard.');
   // order: 1) unlocked & not attended (incl. re-attempt allowed)  2) completed/submitted  3) locked by admin; creation order inside each group
   const _rank = ex=>{
     const a = latestAttempt(SESSION.mobile, ex.id);
@@ -3022,7 +3052,7 @@ function screenGuardMonth(){
     if(a && !a.approvedRetake) return 1;
     return 0;
   };
-  const exams = guardExamsForMonth(m.id).map((ex,i)=>({ex,i,r:_rank(ex)}))
+  const exams = guardVisibleExamsForMonth(m.id).map((ex,i)=>({ex,i,r:_rank(ex)}))
     .sort((x,y)=>(x.r-y.r)||(x.i-y.i)).map(o=>o.ex);
   return `
   <div class="panel-head"><div><h2>${esc(m.label)}</h2><p>This month's exam sections are listed below.</p></div></div>
@@ -3303,17 +3333,27 @@ function bindResult(){
 
 /* ============ MY EXAMS (guard) ============ */
 function screenMyExams(){
-  const list = allAttemptsForGuard(SESSION.mobile);
+  const list = allAttemptsForGuard(SESSION.mobile).filter(a=>examById(a.examId));
+  const groups = new Map();
+  list.forEach(a=>{ const ex = examById(a.examId); const k = ex.monthId; if(!groups.has(k)) groups.set(k,[]); groups.get(k).push(a); });
+  const order = monthsForGuardAll().map(m=>m.id).filter(id=>groups.has(id));
+  groups.forEach((v,k)=>{ if(!order.includes(k)) order.push(k); });
   return `
-  <div class="panel-head"><div><h2>My previous exams</h2><p>All the exams you have attempted are listed here.</p></div></div>
+  <div class="panel-head"><div><h2>My previous exams</h2><p>Month-wise details of all the exams you have attended.</p></div></div>
   ${list.length===0 ? emptyState('doc','No exam attempted yet','Select a month to start taking an exam.') :
-  `<div class="table-wrap"><table><thead><tr><th>Exam</th><th>Type</th><th>Month</th><th>Date</th><th>Score</th><th>Passing</th><th>Result</th><th></th></tr></thead><tbody>
-    ${list.map(a=>{
-      const ex = examById(a.examId); const m = monthById(ex.monthId); const dt = fmtDateTime(a.submittedAt);
-      return `<tr><td>${esc(examHeadlinePlain(ex))}</td><td>${ex.examType?esc(ex.examType):'-'}</td><td>${esc(m?m.label:'-')}</td><td class="mono">${dt.date} ${dt.time}</td><td class="mono">${a.score}/${a.total}</td><td class="mono">${passMarkFor(a.total)}</td><td>${resultBadgeHtml(a.score,a.total)}</td>
-      <td><button class="btn btn-sm" data-view="${a.id}">View</button></td></tr>`;
-    }).join('')}
-  </tbody></table></div>`}
+  order.map(mid=>{
+    const m = monthById(mid); const items = groups.get(mid);
+    return `<div class="myex-month">
+      <div class="myex-month-head"><span class="month-icon">${icon('calendar',15)}</span><h3>${esc(m?m.label:'Other')}</h3><span class="chip">${items.length} exam${items.length===1?'':'s'}</span></div>
+      <div class="table-wrap"><table><thead><tr><th>Exam</th><th>Type</th><th>Date</th><th>Score</th><th>Passing</th><th>Result</th><th></th></tr></thead><tbody>
+      ${items.map(a=>{
+        const ex = examById(a.examId); const dt = fmtDateTime(a.submittedAt);
+        return `<tr><td>${esc(examHeadlinePlain(ex))}</td><td>${ex.examType?esc(ex.examType):'-'}</td><td class="mono">${dt.date} ${dt.time}</td><td class="mono">${a.score}/${a.total}</td><td class="mono">${passMarkFor(a.total)}</td><td>${resultBadgeHtml(a.score,a.total)}</td>
+        <td><button class="btn btn-sm" data-view="${a.id}">View</button></td></tr>`;
+      }).join('')}
+      </tbody></table></div>
+    </div>`;
+  }).join('')}
   `;
 }
 function bindMyExams(){
