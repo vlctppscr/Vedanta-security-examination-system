@@ -587,6 +587,35 @@ body.secure-mode.secure-blurred .secure-overlay{display:flex;}
 @media print{ body.secure-mode #app, body.secure-mode .topbar, body.secure-mode footer{ display:none!important; } }
 
 /* ---- admin action confirmation popup ---- */
+#undoToastHost{
+  position:fixed; left:50%; bottom:22px; z-index:10001;
+  transform:translateX(-50%);
+  display:flex; flex-direction:column-reverse; gap:10px; align-items:center;
+  width:max-content; max-width:92vw; pointer-events:none;
+}
+.undo-toast{
+  pointer-events:auto; position:relative; overflow:hidden;
+  display:flex; align-items:center; gap:14px;
+  background:var(--panel-2); color:var(--text);
+  border:1px solid var(--red, #ef4444);
+  box-shadow:0 10px 30px rgba(0,0,0,.45);
+  border-radius:14px; padding:12px 14px 14px 16px;
+  font-size:14px; font-weight:600;
+  opacity:0; transform:translateY(14px); transition:opacity .2s, transform .2s;
+}
+.undo-toast.show{ opacity:1; transform:translateY(0); }
+.undo-toast .undo-msg{ flex:1; min-width:0; }
+.undo-toast .undo-btn{
+  background:var(--amber, #ffb800); color:#1a1a1a; border:0; cursor:pointer;
+  font-weight:800; font-size:13px; letter-spacing:.3px;
+  padding:7px 16px; border-radius:999px; white-space:nowrap;
+}
+.undo-toast .undo-btn:hover{ filter:brightness(1.1); }
+.undo-toast .undo-bar{
+  position:absolute; left:0; bottom:0; height:3px; width:100%;
+  background:var(--amber, #ffb800); transform-origin:left; animation:undoBar linear forwards;
+}
+@keyframes undoBar{ from{ transform:scaleX(1); } to{ transform:scaleX(0); } }
 #confirmToastHost{
   position:fixed; left:50%; top:22px; z-index:10000;
   transform:translateX(-50%);
@@ -1582,6 +1611,65 @@ function dismissConfirmToast(){
   card.classList.add('confirm-toast-hide');
   setTimeout(()=>{ if(host) host.innerHTML=''; }, 220);
 }
+
+/* ---- UNDO for deletes: delete screen se turant hat jata hai, bottom me "Undo" toast
+   kuchh seconds ke liye dikhta hai. Undo dabane par data wapas aa jata hai (database
+   ko kuchh bheja hi nahi gaya hota). Time khatam hone par hi asli delete database me hota hai. ---- */
+const UNDO_SECONDS = 5;
+const PENDING_DELETES = new Set();
+function takeOut(arr, pred){
+  const saved = [];
+  for(let i=arr.length-1;i>=0;i--){ if(pred(arr[i])){ saved.unshift({i, item:arr[i]}); arr.splice(i,1); } }
+  return saved;
+}
+function putBack(arr, saved){
+  (saved||[]).forEach(({i,item})=>{ arr.splice(Math.min(i,arr.length),0,item); });
+}
+function undoableDelete(opts){
+  const job = { done:false, timer:null, el:null, opts };
+  PENDING_DELETES.add(job);
+  opts.apply();
+  let host = document.getElementById('undoToastHost');
+  if(!host){ host = document.createElement('div'); host.id = 'undoToastHost'; host.setAttribute('aria-live','polite'); document.body.appendChild(host); }
+  const card = document.createElement('div');
+  card.className = 'undo-toast';
+  card.innerHTML = `<span class="undo-msg">${opts.message}</span><button type="button" class="undo-btn">UNDO</button><span class="undo-bar" style="animation-duration:${UNDO_SECONDS}s"></span>`;
+  host.appendChild(card);
+  job.el = card;
+  requestAnimationFrame(()=> card.classList.add('show'));
+  const removeCard = ()=>{ card.classList.remove('show'); setTimeout(()=>card.remove(), 220); };
+  card.querySelector('.undo-btn').addEventListener('click', ()=>{
+    if(job.done) return;
+    job.done = true; clearTimeout(job.timer); PENDING_DELETES.delete(job);
+    removeCard();
+    opts.restore();
+    showConfirmToast('Restored');
+  });
+  job.finalize = async ()=>{
+    if(job.done) return;
+    job.done = true; clearTimeout(job.timer);
+    removeCard();
+    try{
+      const r = await opts.commit();
+      if(!r || !r.ok){
+        console.error(r && r.error);
+        opts.restore();
+        alert('Delete failed — the item has been restored.\n\n'+((r&&r.error&&r.error.message)?r.error.message:'Please try again.'));
+      }
+    }catch(err){
+      console.error(err); opts.restore();
+      alert('Delete failed — the item has been restored.\n\n'+(err&&err.message?err.message:'Please try again.'));
+    }
+    PENDING_DELETES.delete(job);
+  };
+  job.timer = setTimeout(job.finalize, UNDO_SECONDS*1000);
+}
+/* logout / page band hone se pehle pending deletes turant final kar do */
+async function flushPendingDeletes(){
+  const jobs = [...PENDING_DELETES];
+  for(const j of jobs){ if(j.finalize) await j.finalize(); }
+}
+window.addEventListener('beforeunload', e=>{ if(PENDING_DELETES.size){ e.preventDefault(); e.returnValue=''; } });
 /* ---- write helper: confirms a Supabase write actually changed a row.
    With Row Level Security enabled, a write that a policy silently blocks
    comes back from Postgrest with NO error at all — just 0 rows affected.
@@ -2710,7 +2798,7 @@ function bindGlobal(){
       HISTORY=[]; go('home');
     });
   });
-  document.querySelectorAll('[data-act="logout"]').forEach(el=>el.addEventListener('click',()=>{ clearSession(); enterApp('home'); }));
+  document.querySelectorAll('[data-act="logout"]').forEach(el=>el.addEventListener('click',async ()=>{ await flushPendingDeletes(); clearSession(); enterApp('home'); }));
   document.querySelectorAll('[data-navtoggle]').forEach(el=>{
     const toggle = ()=> setAdminSidebarOpen(!S.adminNavOpen);
     el.addEventListener('click', toggle);
@@ -4489,8 +4577,6 @@ function adminMonths(){
   const now = new Date();
   const defMonth = S.newMonthSel!=null ? S.newMonthSel : now.getMonth();
   const defYear = S.newYearSel!=null ? S.newYearSel : now.getFullYear();
-  const yearOptions = [];
-  for(let y=now.getFullYear()-1; y<=now.getFullYear()+2; y++) yearOptions.push(y);
   return `
   <div class="card">
     <div class="panel-head"><div><h2>Months</h2><p>Har month ke andar exam sections banayein.</p></div></div>
@@ -4501,19 +4587,41 @@ function adminMonths(){
       </div>
       <div class="field" style="margin-bottom:0;min-width:120px;">
         <label>Year</label>
-        <select name="yearNum" id="yearNumSel">${yearOptions.map(y=>`<option value="${y}" ${y===defYear?'selected':''}>${y}</option>`).join('')}</select>
+        <input type="number" name="yearNum" id="yearNumSel" value="${defYear}" min="2000" max="2100" step="1" inputmode="numeric" placeholder="e.g. 2029" required>
       </div>
       <button class="btn btn-primary" type="submit">+ Add month</button>
     </form>
     ${months.length===0?emptyState('calendar','No month added yet','Add the first month from above.'):
-    months.map(m=>{
-      const exams = examsForMonth(m.id);
-      const added = m.createdAt ? ` · Added ${fmtDateTime(m.createdAt).date}` : '';
-      const locked = !!m.locked;
-      return `<div class="item-row is-click" data-openmonth="${m.id}"><div class="info"><b>${esc(m.label)}</b><span>${exams.length} exam section${exams.length===1?'':'s'}${added}</span></div>
+    (()=>{
+      /* Year folders: newest year pehle, 3 folders per row, months sirf click karne par khulte hain */
+      const byYear = new Map();
+      months.forEach(m=>{ const y = m.year!=null ? m.year : 'Other'; if(!byYear.has(y)) byYear.set(y,[]); byYear.get(y).push(m); });
+      const openMap = S.openYears || {};
+      const years = [...byYear.keys()].sort((a,b)=> (a==='Other')-(b==='Other') || (typeof a==='number' && typeof b==='number' ? b-a : 0));
+      const folders = years.map(y=>{
+        const list = byYear.get(y);
+        const isOpen = !!openMap[y];
+        const rows = list.map(m=>{
+          const exams = examsForMonth(m.id);
+          const added = m.createdAt ? ` · Added ${fmtDateTime(m.createdAt).date}` : '';
+          const locked = !!m.locked;
+          const numPrefix = m.monthNum!=null ? (m.monthNum+1)+'. ' : '';
+          return `<div class="item-row is-click" data-openmonth="${m.id}"><div class="info"><b>${numPrefix}${esc(m.label)}</b><span>${exams.length} exam section${exams.length===1?'':'s'}${added}</span></div>
       <div class="actions">
       <button class="lock-toggle ${locked?'is-locked':'is-unlocked'}" data-lockmonth="${m.id}" title="${locked?'Locked \u2014 click to unlock for security persons':'Unlocked \u2014 click to lock for security persons'}">${icon(locked?'lock':'unlock',15)}</button></div></div>`;
-    }).join('')}
+        }).join('');
+        return `<div class="year-folder" style="min-width:0;">
+          <div class="year-head" data-toggleyear="${esc(String(y))}" style="display:flex;align-items:center;gap:10px;padding:12px 14px;border-radius:12px;cursor:pointer;user-select:none;background:rgba(255,184,0,.10);border:1px solid rgba(255,184,0,.30);margin-bottom:${isOpen?'10px':'0'};">
+            <span style="color:#ffd24a;display:inline-flex;">${icon('folder',20)}</span>
+            <h3 style="margin:0;font-size:18px;font-weight:800;letter-spacing:.3px;flex:1;">${esc(String(y))}</h3>
+            <span style="font-size:12px;font-weight:700;padding:3px 10px;border-radius:999px;background:rgba(255,184,0,.15);color:#ffd24a;border:1px solid rgba(255,184,0,.35);white-space:nowrap;">${list.length} / 12</span>
+            <span style="font-size:16px;opacity:.9;color:#ffd24a;">${isOpen?'&#9660;':'&#9654;'}</span>
+          </div>
+          ${isOpen ? `<div class="year-body">${rows}</div>` : ''}
+        </div>`;
+      }).join('');
+      return `<style>.year-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;align-items:start;margin-top:6px;}@media(max-width:900px){.year-grid{grid-template-columns:repeat(2,minmax(0,1fr));}}@media(max-width:560px){.year-grid{grid-template-columns:minmax(0,1fr);}}</style><div class="year-grid">${folders}</div>`;
+    })()}
   </div>`;
 }
 function bindAdminMonths(){
@@ -4521,12 +4629,13 @@ function bindAdminMonths(){
   const ms = document.getElementById('monthNumSel');
   if(ms) ms.addEventListener('change',()=>{ S.newMonthSel = parseInt(ms.value,10); });
   const ys = document.getElementById('yearNumSel');
-  if(ys) ys.addEventListener('change',()=>{ S.newYearSel = parseInt(ys.value,10); });
+  if(ys) ys.addEventListener('input',()=>{ const v = parseInt(ys.value,10); S.newYearSel = isNaN(v) ? null : v; });
   if(f) f.addEventListener('submit', e=>{
     e.preventDefault();
     const fd = new FormData(f);
     const monthNum = parseInt(fd.get('monthNum'),10);
     const yearNum = parseInt(fd.get('yearNum'),10);
+    if(isNaN(yearNum) || yearNum<2000 || yearNum>2100){ alert('Please enter a valid year (2000 - 2100).'); return; }
     if(DB.months.some(m=>m.monthNum===monthNum && m.year===yearNum)){ alert('This month has already been added.'); return; }
     const label = MONTH_NAMES[monthNum] + ' ' + yearNum;
     const month = {id:uid('mo'), label, monthNum, year:yearNum, createdAt:Date.now(), locked:false};
@@ -4534,7 +4643,7 @@ function bindAdminMonths(){
       const {ok,error} = await dbWriteAdmin('months','insert', toSnake(month));
       if(!ok) throw error;
       DB.months.push(month);
-      S.newMonthSel = null; S.newYearSel = null;
+      S.newMonthSel = null;
       patch({});
       showConfirmToast('Month added');
     });
@@ -4553,21 +4662,31 @@ function bindAdminMonths(){
       showConfirmToast(newVal ? 'Month locked' : 'Month unlocked');
     });
   }));
+  document.querySelectorAll('[data-toggleyear]').forEach(el=>el.addEventListener('click',()=>{
+    const y = el.getAttribute('data-toggleyear');
+    const cur = Object.assign({}, S.openYears||{});
+    const isOpen = !!cur[y];
+    cur[y] = !isOpen;
+    patch({openYears:cur});
+  }));
   document.querySelectorAll('[data-openmonth]').forEach(el=>el.addEventListener('click',()=>goPush({adminMonthId:el.getAttribute('data-openmonth')})));
   document.querySelectorAll('[data-delmonth]').forEach(el=>el.addEventListener('click',async ()=>{
     if(!(await uiConfirm('Delete this entire month? All its exam sections, questions and attempts will also be deleted.'))) return;
     const id = el.getAttribute('data-delmonth');
-    el.disabled = true;
-    dbWriteAdmin('months','delete', null, {id}).then(({ok,error})=>{
-      if(!ok){ console.error(error); alert('Delete failed.\n\n'+(error&&error.message?error.message:'Please try again.')); el.disabled=false; return; }
-      // cascade delete on the DB side already removed exams/questions/attempts under this month
-      const examIds = DB.exams.filter(e=>e.monthId===id).map(e=>e.id);
-      DB.exams = DB.exams.filter(e=>e.monthId!==id);
-      DB.questions = DB.questions.filter(q=>!examIds.includes(q.examId));
-      DB.attempts = DB.attempts.filter(a=>!examIds.includes(a.examId));
-      DB.months = DB.months.filter(m=>m.id!==id);
-      showConfirmToast('Month deleted', 'danger');
-      leaveDeletedView('adminMonthId');
+    if(!monthById(id)) return;
+    const examIds = DB.exams.filter(e=>e.monthId===id).map(e=>e.id);
+    const saved = {};
+    undoableDelete({
+      message: 'Month deleted',
+      apply(){
+        saved.months = takeOut(DB.months, m=>m.id===id);
+        saved.exams = takeOut(DB.exams, e=>e.monthId===id);
+        saved.questions = takeOut(DB.questions, q=>examIds.includes(q.examId));
+        saved.attempts = takeOut(DB.attempts, a=>examIds.includes(a.examId));
+        leaveDeletedView('adminMonthId');
+      },
+      restore(){ putBack(DB.months,saved.months); putBack(DB.exams,saved.exams); putBack(DB.questions,saved.questions); putBack(DB.attempts,saved.attempts); patch({}); },
+      commit: ()=> dbWriteAdmin('months','delete', null, {id})
     });
   }));
 }
@@ -4797,14 +4916,17 @@ function bindAdminExamQuestions(){
   document.querySelectorAll('[data-delexam]').forEach(el=>el.addEventListener('click',async ()=>{
     if(!(await uiConfirm('Delete this exam section and all its questions?'))) return;
     const id = el.getAttribute('data-delexam');
-    el.disabled = true;
-    dbWriteAdmin('exams','delete', null, {id}).then(({ok,error})=>{
-      if(!ok){ console.error(error); alert('Delete failed.\n\n'+(error&&error.message?error.message:'Please try again.')); el.disabled=false; return; }
-      DB.exams = DB.exams.filter(e=>e.id!==id);
-      DB.questions = DB.questions.filter(q=>q.examId!==id);
-      DB.attempts = DB.attempts.filter(a=>a.examId!==id);
-      showConfirmToast('Exam section deleted', 'danger');
-      leaveDeletedView('adminExamId');
+    const saved = {};
+    undoableDelete({
+      message: 'Exam section deleted',
+      apply(){
+        saved.exams = takeOut(DB.exams, e=>e.id===id);
+        saved.questions = takeOut(DB.questions, q=>q.examId===id);
+        saved.attempts = takeOut(DB.attempts, a=>a.examId===id);
+        leaveDeletedView('adminExamId');
+      },
+      restore(){ putBack(DB.exams,saved.exams); putBack(DB.questions,saved.questions); putBack(DB.attempts,saved.attempts); patch({}); },
+      commit: ()=> dbWriteAdmin('exams','delete', null, {id})
     });
   }));
   document.querySelectorAll('[data-qlang]').forEach(el=>el.addEventListener('click',()=>{
@@ -4818,13 +4940,16 @@ function bindAdminExamQuestions(){
   document.querySelectorAll('[data-delq]').forEach(el=>el.addEventListener('click',async ()=>{
     if(!(await uiConfirm('Delete this question?'))) return;
     const delId = el.getAttribute('data-delq');
-    el.disabled = true; el.textContent = 'Deleting…';
-    dbWriteAdmin('questions','delete', null, {id: delId}).then(({ok,error})=>{
-      if(!ok){ console.error(error); alert('Delete failed.\n\n'+(error&&error.message?error.message:'Please try again.')); el.disabled=false; el.textContent='Delete'; return; }
-      if(QB_STATE.editId===delId) resetQB();
-      DB.questions = DB.questions.filter(q=>q.id!==delId);
-      patch({});
-      showConfirmToast('Question deleted', 'danger');
+    let saved = [];
+    undoableDelete({
+      message: 'Question deleted',
+      apply(){
+        if(QB_STATE.editId===delId) resetQB();
+        saved = takeOut(DB.questions, q=>q.id===delId);
+        patch({});
+      },
+      restore(){ putBack(DB.questions,saved); patch({}); },
+      commit: ()=> dbWriteAdmin('questions','delete', null, {id: delId})
     });
   }));
   document.querySelectorAll('[data-editq]').forEach(el=>el.addEventListener('click',()=>{
@@ -5067,14 +5192,14 @@ function bindAdminResults(){
   document.querySelectorAll('[data-viewatt]').forEach(el=>el.addEventListener('click',()=>go('admin-review',{attemptId:el.getAttribute('data-viewatt'), from:null, adminTab:'results'})));
   document.querySelectorAll('[data-profile]').forEach(el=>el.addEventListener('click',()=>goPush({adminTab:'guardprofile', profileMobile:el.getAttribute('data-profile')})));
   document.querySelectorAll('[data-delatt]').forEach(el=>el.addEventListener('click',async ()=>{
-    if(!(await uiConfirm('Permanently delete this result for this security person? This action cannot be undone.'))) return;
+    if(!(await uiConfirm('Delete this result for this security person? You can Undo for 5 seconds after deleting.'))) return;
     const delId = el.getAttribute('data-delatt');
-    el.disabled = true;
-    dbWriteAdmin('attempts','delete', null, {id: delId}, 'attempts').then(({ok,error})=>{
-      if(!ok){ console.error(error); alert('Delete failed.\n\n'+(error&&error.message?error.message:'Please try again.')); el.disabled=false; return; }
-      DB.attempts = DB.attempts.filter(a=>a.id!==delId);
-      patch({});
-      showConfirmToast('Result deleted', 'danger');
+    let saved = [];
+    undoableDelete({
+      message: 'Result deleted',
+      apply(){ saved = takeOut(DB.attempts, a=>a.id===delId); patch({}); },
+      restore(){ putBack(DB.attempts,saved); patch({}); },
+      commit: ()=> dbWriteAdmin('attempts','delete', null, {id: delId}, 'attempts')
     });
   }));
   const exp = document.getElementById('exportBtn');
@@ -5418,32 +5543,28 @@ async function adminDeleteGuard(mobile, el, onDone){
     const resultsLine = attCount>0
       ? `\n\nAll ${attCount} exam result${attCount===1?'':'s'} of this person will also be deleted automatically — you do not need to delete them one by one.`
       : '';
-    if(!(await uiConfirm(`Permanently delete ${g?g.name:mobile} (${mobile}) from registered security persons?${resultsLine}\n\nThis cannot be undone. They will need to register again (name, gate pass, new PIN) before they can log in or take any exam.`))) return;
-    if(el) el.disabled = true;
-    try{
-      /* 1) remove every exam result (attempt) of this person in one go */
-      const rAtt = await adminDb('attempts','delete', null, {guard_mobile: mobile});
-      if(rAtt.error) throw rAtt.error;
-      if(attCount>0 && (!rAtt.data || rAtt.data.length===0)){
-        throw { message:'The database did not delete this person\'s exam results (0 rows affected). This almost always means a Row Level Security (RLS) policy on the "attempts" table is blocking the delete — nothing was removed.' };
+    if(!(await uiConfirm(`Permanently delete ${g?g.name:mobile} (${mobile}) from registered security persons?${resultsLine}\n\nYou can Undo for 5 seconds after deleting. After that they will need to register again (name, gate pass, new PIN) before they can log in or take any exam.`))) return;
+    const saved = {};
+    undoableDelete({
+      message: 'Security person and all their results deleted',
+      apply(){
+        saved.attempts = takeOut(DB.attempts, a=>a.guardMobile===mobile);
+        saved.guards = takeOut(DB.guards, x=>x.mobile===mobile);
+        if(onDone) onDone(); else patch({});
+      },
+      restore(){ putBack(DB.guards,saved.guards); putBack(DB.attempts,saved.attempts); patch({}); },
+      commit: async ()=>{
+        /* 1) remove every exam result (attempt) of this person in one go */
+        const rAtt = await adminDb('attempts','delete', null, {guard_mobile: mobile});
+        if(rAtt.error) return {ok:false, error:rAtt.error};
+        if(attCount>0 && (!rAtt.data || rAtt.data.length===0)){
+          return {ok:false, error:{ message:'The database did not delete this person\'s exam results (0 rows affected). This almost always means a Row Level Security (RLS) policy on the "attempts" table is blocking the delete — nothing was removed.' }};
+        }
+        saved.attempts = []; // already gone on the server, do not bring them back locally
+        /* 2) remove the security person */
+        return await dbWriteAdmin('guards','delete', null, {mobile}, 'guards');
       }
-      DB.attempts = DB.attempts.filter(a=>a.guardMobile!==mobile);
-      /* 2) remove the security person */
-      const rG = await dbWriteAdmin('guards','delete', null, {mobile}, 'guards');
-      if(!rG.ok){
-        patch({});
-        console.error(rG.error);
-        alert('Their exam results were deleted, but the security person could not be removed.\n\n'+(rG.error&&rG.error.message?rG.error.message:'Please try again.'));
-        return;
-      }
-      DB.guards = DB.guards.filter(x=>x.mobile!==mobile);
-      showConfirmToast('Security person and all their results deleted', 'danger');
-      if(onDone) onDone(); else patch({});
-    }catch(error){
-      console.error(error);
-      alert('Delete failed.\n\n'+(error&&error.message?error.message:'Please try again.'));
-      if(el) el.disabled = false;
-    }
+    });
 }
 function bindAdminMasterDataDetail(){
   const inp = document.getElementById('mdSearchInput');
@@ -5581,14 +5702,14 @@ function adminGuardProfile(){
 function bindAdminGuardProfile(){
   document.querySelectorAll('[data-viewatt2]').forEach(el=>el.addEventListener('click',()=>go('admin-review',{attemptId:el.getAttribute('data-viewatt2'), adminTab:'guardprofile', profileMobile:S.profileMobile})));
   document.querySelectorAll('[data-delatt2]').forEach(el=>el.addEventListener('click',async ()=>{
-    if(!(await uiConfirm('Permanently delete this result for this security person? This action cannot be undone.'))) return;
+    if(!(await uiConfirm('Delete this result for this security person? You can Undo for 5 seconds after deleting.'))) return;
     const delId = el.getAttribute('data-delatt2');
-    el.disabled = true;
-    dbWriteAdmin('attempts','delete', null, {id: delId}, 'attempts').then(({ok,error})=>{
-      if(!ok){ console.error(error); alert('Delete failed.\n\n'+(error&&error.message?error.message:'Please try again.')); el.disabled=false; return; }
-      DB.attempts = DB.attempts.filter(a=>a.id!==delId);
-      patch({});
-      showConfirmToast('Result deleted', 'danger');
+    let saved = [];
+    undoableDelete({
+      message: 'Result deleted',
+      apply(){ saved = takeOut(DB.attempts, a=>a.id===delId); patch({}); },
+      restore(){ putBack(DB.attempts,saved); patch({}); },
+      commit: ()=> dbWriteAdmin('attempts','delete', null, {id: delId}, 'attempts')
     });
   }));
   const egb = document.getElementById('editGuardBtn');
