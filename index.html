@@ -1406,6 +1406,8 @@ const EXAM_TYPES = ["Pre SOP","Post SOP","Pre Psara","Post Psara","Pre OJT","Pos
    that month's new joiners. Opening the link takes the person (after login/register) straight to the exam. */
 const LINK_ONLY_TYPES = ["Pre OJT","Post OJT"];
 function isLinkOnlyExam(ex){ return !!ex && LINK_ONLY_TYPES.includes(ex.examType); }
+/* Link-only exams are meant for new joiners only, so "Not Attend" is always 0 for them. */
+function onlyLinkOnly(list){ return !!list && list.length>0 && list.every(isLinkOnlyExam); }
 
 /* =========================================================
    Supabase-backed storage.
@@ -1721,7 +1723,7 @@ function listDetailHtml(kind, scope, q, searchVal, suffix){
     if(kind==='attend') head.push('Last attended on');
     rows = guardRows(kind==='registered' ? recByReg(DB.guards)
       : kind==='attend' ? recByAtt(DB.guards.filter(g=>attended.has(g.mobile)), scope.atts)
-      : recByReg(DB.guards.filter(g=>!attended.has(g.mobile))), kind==='attend' ? scope.atts : null);
+      : recByReg(onlyLinkOnly(scope.exList||scope.exams) ? [] : DB.guards.filter(g=>!attended.has(g.mobile))), kind==='attend' ? scope.atts : null);
     mono = kind==='attend' ? [0,2,3,5,6] : [0,2,3,5];
   } else if(kind.indexOf('post:')===0){
     const pp = kind.slice(5);
@@ -1735,7 +1737,7 @@ function listDetailHtml(kind, scope, q, searchVal, suffix){
     const src = kind==='exams' ? scope.exams : DB.exams.filter(e=>e.locked);
     const exs = src.slice().sort((a,b)=>{ const ma=monthById(a.monthId), mb=monthById(b.monthId); return ((ma&&ma.year)||0)-((mb&&mb.year)||0) || ((ma&&ma.monthNum)||0)-((mb&&mb.monthNum)||0) || a.createdAt-b.createdAt; });
     rows = exs.filter(e=>{ if(!q) return true; const m=monthById(e.monthId); return examLabel(e).toLowerCase().includes(q) || (m&&m.label.toLowerCase().includes(q)); })
-      .map((e,i)=>{ const m=monthById(e.monthId); const set=new Set(DB.attempts.filter(a=>a.examId===e.id).map(a=>a.guardMobile)); const na=DB.guards.filter(g=>!set.has(g.mobile)).length;
+      .map((e,i)=>{ const m=monthById(e.monthId); const set=new Set(DB.attempts.filter(a=>a.examId===e.id).map(a=>a.guardMobile)); const na=isLinkOnlyExam(e)?0:DB.guards.filter(g=>!set.has(g.mobile)).length;
         return [i+1, esc(m?m.label:'-'), esc((e.nameEn||'').trim()||(e.nameHi||'').trim()||'-'), esc(e.examType||'-'), String(questionsForExam(e.id).length),
           `<span class="name-link" style="color:var(--green);" data-examlist="ea:${esc(e.id)}">${set.size}</span>`,
           `<span class="name-link" style="color:var(--red);" data-examlist="en:${esc(e.id)}">${na}</span>`, e.locked?'Locked':'Open']; });
@@ -1746,7 +1748,7 @@ function listDetailHtml(kind, scope, q, searchVal, suffix){
     title = (t==='ea'?'Attend':'Not Attend') + (ex ? ' \u2014 ' + (((ex.nameEn||'').trim()||examLabel(ex)) + ' (' + (ex.examType||'-') + ')') : '');
     head = ['S.No.','Name','Gate pass','Mobile','Designation','Registered on'];
     if(t==='ea') head.push('Attended on');
-    { const exAtts = DB.attempts.filter(a=>a.examId===id); const gl = DB.guards.filter(g=> (t==='ea') === set.has(g.mobile)); rows = guardRows(t==='ea' ? recByAtt(gl, exAtts) : recByReg(gl), t==='ea' ? exAtts : null); }
+    { const exAtts = DB.attempts.filter(a=>a.examId===id); const gl = (t==='en' && isLinkOnlyExam(ex)) ? [] : DB.guards.filter(g=> (t==='ea') === set.has(g.mobile)); rows = guardRows(t==='ea' ? recByAtt(gl, exAtts) : recByReg(gl), t==='ea' ? exAtts : null); }
     mono = t==='ea' ? [0,2,3,5,6] : [0,2,3,5];
   } else if(kind==='gpass' || kind==='gfail'){
     title = kind==='gpass' ? 'Pass' : 'Fail';
@@ -2592,6 +2594,7 @@ function masterDataAttendance(){
   const { examsToCheck } = masterDataExamsToCheck();
   const attend = [], notAttend = [];
   DB.guards.forEach(g=>{
+    if(onlyLinkOnly(examsToCheck) && !examsToCheck.every(ex=>DB.attempts.some(a=>a.guardMobile===g.mobile && a.examId===ex.id))) return;
     const attemptedAll = examsToCheck.length>0 && examsToCheck.every(ex=>DB.attempts.some(a=>a.guardMobile===g.mobile && a.examId===ex.id));
     (attemptedAll?attend:notAttend).push(g);
   });
@@ -3743,6 +3746,7 @@ function adminDashboard(){
   /* ---- headline numbers ---- */
   const attemptedGuards = new Set(atts.map(a=>a.guardMobile));
   const partPct = nG ? attemptedGuards.size/nG*100 : 0;
+  const notAttN = onlyLinkOnly(exams) ? 0 : Math.max(0,nG-attemptedGuards.size);
   const sumScore = atts.reduce((s,a)=>s+(a.score||0),0), sumTotal = atts.reduce((s,a)=>s+(a.total||0),0);
   const avgPct = sumTotal ? sumScore/sumTotal*100 : 0;
   const passed = atts.filter(a=>isPassed(a.score,a.total)).length;
@@ -3759,7 +3763,7 @@ function adminDashboard(){
     dashKpi(4,'trend',DASH_COL.blue,'Average score',avgPct,1,'%',`${sumScore} / ${sumTotal} marks`,avgPct),
     dashKpi(5,'award',DASH_COL.green,'Pass rate',passPct,1,'%',`${passed} passed · pass mark ${PASS_PERCENT}%`,passPct),
     dashKpi(6,'lock',DASH_COL.red,'Locked exams',lockedExams,0,'',`of ${DB.exams.length} exams · ${lockedMonths} month${lockedMonths===1?'':'s'} locked`,DB.exams.length?lockedExams/DB.exams.length*100:0),
-    dashKpi(7,'refresh',DASH_COL.amber,'Not Attend',Math.max(0,nG-attemptedGuards.size),0,'',`guards yet to take an exam`,nG?(nG-attemptedGuards.size)/nG*100:0),
+    dashKpi(7,'refresh',DASH_COL.amber,'Not Attend',notAttN,0,'',`guards yet to take an exam`,nG?notAttN/nG*100:0),
   ].join('');
 
   /* ---- attempts per day, last 14 days ---- */
@@ -3840,7 +3844,7 @@ function adminDashboard(){
       ${card('c3','Score distribution','How guards performed',
         atts.length ? `${dashDonut(buckets, atts.length, 'Attend')}<div class="d-legend">${buckets.map(b=>`<span class="d-click" data-dview="${b.view}" title="View details" style="cursor:pointer"><i style="background:${b.color}"></i>${b.label}<b>${b.value}</b></span>`).join('')}</div>` : dashEmpty('No Attend yet'), 420)}
       ${card('c3','Participation','Guards who Attend at least one exam',
-        nG ? `${dashDonut([{label:'Attend',view:'attend',value:attemptedGuards.size,color:DASH_COL.green},{label:'Not Attend',view:'notattend',value:Math.max(0,nG-attemptedGuards.size),color:DASH_COL.amber}], partPct.toFixed(0)+'%', 'participation')}<div class="d-legend"><span class="d-click" data-dview="attend" title="View details" style="cursor:pointer"><i style="background:${DASH_COL.green}"></i>Attend<b>${attemptedGuards.size}</b></span><span class="d-click" data-dview="notattend" title="View details" style="cursor:pointer"><i style="background:${DASH_COL.amber}"></i>Not Attend<b>${Math.max(0,nG-attemptedGuards.size)}</b></span></div>` : dashEmpty('No guards registered yet'), 490)}
+        nG ? `${dashDonut([{label:'Attend',view:'attend',value:attemptedGuards.size,color:DASH_COL.green},{label:'Not Attend',view:'notattend',value:notAttN,color:DASH_COL.amber}], partPct.toFixed(0)+'%', 'participation')}<div class="d-legend"><span class="d-click" data-dview="attend" title="View details" style="cursor:pointer"><i style="background:${DASH_COL.green}"></i>Attend<b>${attemptedGuards.size}</b></span><span class="d-click" data-dview="notattend" title="View details" style="cursor:pointer"><i style="background:${DASH_COL.amber}"></i>Not Attend<b>${Math.max(0,nG-attemptedGuards.size)}</b></span></div>` : dashEmpty('No guards registered yet'), 490)}
       ${card('c4','Month-wise average score','Average % · last 8 months',
         monthItems.length ? dashColumns(monthItems) : dashEmpty('No months added yet'), 560)}
       ${card('c4','Exam type performance','Average score by exam type',
@@ -5123,7 +5127,7 @@ function adminResults(){
   const examsAttemptedCount = new Set(DB.attempts.map(a=>a.examId).filter(id=>DB.exams.some(e=>e.id===id))).size;
   const scopeExList = isAll ? exams : exams.filter(e=>e.id===selExam);
   const attSet = new Set(allAttempts.map(a=>a.guardMobile));
-  const notAttCount = DB.guards.filter(g=>!attSet.has(g.mobile)).length;
+  const notAttCount = onlyLinkOnly(scopeExList) ? 0 : DB.guards.filter(g=>!attSet.has(g.mobile)).length;
   const pf = passFailFor(attSet, scopeExList);
   const scopeTxt = isAll?'(this month)':'(this exam)';
   return `
@@ -5236,9 +5240,9 @@ function styleWorksheetPro(ws, headerRow){
 
 /* Report heading placed above the result table in every exported sheet:
    title, exam topic / type / month-year, then registered / attend / not-attend counts with %. */
-function buildReportTop(topicTxt, typeTxt, monthLabel, attendCount, ncols, pf){
+function buildReportTop(topicTxt, typeTxt, monthLabel, attendCount, ncols, pf, noNA){
   pf = pf || {pass:0, fail:0};
-  const reg = DB.guards.length, notAtt = Math.max(0, reg-attendCount);
+  const reg = DB.guards.length, notAtt = noNA ? 0 : Math.max(0, reg-attendCount);
   const title = 'Vedanta Limited Chhattisgarh Thermal Power Plant – Security Examination Result (' + monthLabel + ')';
   const info = 'Exam Topic: ' + topicTxt + '   |   Exam Type: ' + typeTxt + '   |   Month, Year: ' + monthLabel;
   const segs = [
@@ -5296,7 +5300,7 @@ function exportExamExcel(examId, monthId, typeFilter){
     for(let i=0;i<qs.length;i++) header.push('Q'+(i+1)+' Selected');
     const monthLabelTxt = (monthById(monthId)||{}).label || '';
     const attSetA = new Set(attempts.map(a=>a.guardMobile));
-    const topA = buildReportTop((ex.nameEn||'').trim()||(ex.nameHi||'').trim()||examLabel(ex), ex.examType||'-', monthLabelTxt, attSetA.size, header.length, passFailFor(attSetA,[ex]));
+    const topA = buildReportTop((ex.nameEn||'').trim()||(ex.nameHi||'').trim()||examLabel(ex), ex.examType||'-', monthLabelTxt, attSetA.size, header.length, passFailFor(attSetA,[ex]), isLinkOnlyExam(ex));
     const headerRowIdx = topA.rows.length;
     const rows = topA.rows.concat([header]);
     attempts.forEach(a=>{
@@ -5347,9 +5351,9 @@ function buildMonthSummarySheet(months, onlyTypeFilter){
   const blank = ()=>new Array(ncols).fill('');
   const t0 = blank(); t0[0] = 'Vedanta Limited Chhattisgarh Thermal Power Plant – Security Examination Month-wise Summary';
   const t1 = blank(); t1[0] = 'Generated on: ' + fmtDateTime(Date.now()).date + '   |   Attend % and Not Attend % = of registered   |   Pass % and Fail % = of attend   |   Pass mark: ' + PASS_PERCENT + '%';
-  const mk = (n,label,type,name,reg,att,pf)=>{
+  const mk = (n,label,type,name,reg,att,pf,noNA)=>{
     reg = Math.max(reg, att);
-    const notAtt = Math.max(0, reg-att);
+    const notAtt = noNA ? 0 : Math.max(0, reg-att);
     return [n, label, type, name, reg, att, pctStr(att,reg), notAtt, pctStr(notAtt,reg), pf.pass, pctStr(pf.pass,att), pf.fail, pctStr(pf.fail,att)];
   };
   const body = [], kinds = [];
@@ -5361,11 +5365,13 @@ function buildMonthSummarySheet(months, onlyTypeFilter){
     if(exams.length===0){ body.push(mk('', m.label, '-', 'No exam added', reg, 0, {pass:0,fail:0})); kinds.push('total'); return; }
     exams.forEach(ex=>{
       const set = new Set(DB.attempts.filter(a=>a.examId===ex.id).map(a=>a.guardMobile));
-      body.push(mk(++n, m.label, ex.examType||'-', (ex.nameEn||'').trim()||(ex.nameHi||'').trim()||examLabel(ex), reg, set.size, passFailFor(set,[ex])));
+      body.push(mk(++n, m.label, ex.examType||'-', (ex.nameEn||'').trim()||(ex.nameHi||'').trim()||examLabel(ex), reg, set.size, passFailFor(set,[ex]), isLinkOnlyExam(ex)));
       kinds.push('exam');
     });
-    const allSet = new Set(DB.guards.filter(g=>exams.every(ex=>DB.attempts.some(a=>a.guardMobile===g.mobile && a.examId===ex.id))).map(g=>g.mobile));
-    body.push(mk('', m.label, 'Month total', 'Attempted all ' + exams.length + ' exam' + (exams.length===1?'':'s'), reg, allSet.size, passFailFor(allSet,exams)));
+    /* month total counts regular exams; OJT is included only when the month has nothing else */
+    const reqd = onlyLinkOnly(exams) ? exams : exams.filter(e=>!isLinkOnlyExam(e));
+    const allSet = new Set(DB.guards.filter(g=>reqd.every(ex=>DB.attempts.some(a=>a.guardMobile===g.mobile && a.examId===ex.id))).map(g=>g.mobile));
+    body.push(mk('', m.label, 'Month total', 'Attempted all ' + reqd.length + ' exam' + (reqd.length===1?'':'s'), reg, allSet.size, passFailFor(allSet,reqd), onlyLinkOnly(exams)));
     kinds.push('total');
   });
   const rows = [t0, t1, blank(), header].concat(body);
@@ -5626,9 +5632,9 @@ function adminGuardProfile(){
   const attemptedExamIds = new Set(atts.map(a=>a.examId));
   const totalExams = DB.exams.length;
   const attemptedCount = attemptedExamIds.size;
-  const missedCount = totalExams - attemptedCount;
+  const missedCount = DB.exams.filter(ex=>!isLinkOnlyExam(ex) && !attemptedExamIds.has(ex.id)).length;
   const months = monthsSorted();
-  const missedByMonth = months.map(m=>({ month:m, exams: examsForMonth(m.id).filter(ex=>!attemptedExamIds.has(ex.id)) })).filter(x=>x.exams.length>0);
+  const missedByMonth = months.map(m=>({ month:m, exams: examsForMonth(m.id).filter(ex=>!isLinkOnlyExam(ex) && !attemptedExamIds.has(ex.id)) })).filter(x=>x.exams.length>0);
   const attsChrono = atts.slice().sort((a,b)=>a.submittedAt-b.submittedAt);
   return `
   <div class="card" style="margin-bottom:16px;">
