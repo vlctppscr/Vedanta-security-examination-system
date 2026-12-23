@@ -2999,7 +2999,7 @@ function screenGuardAuth(){
         <div class="field"><label>Full name</label><input type="text" name="name" id="regNameInput" placeholder="As per company records" required></div>
         <div class="field-row">
           <div class="field"><label>Mobile number (company registered)</label><input type="tel" name="mobile" maxlength="10" inputmode="numeric" placeholder="10-digit mobile number" required></div>
-          <div class="field"><label>Gate pass number</label><input type="text" name="gatePass" placeholder="8 to 10 digit gate pass number" inputmode="numeric" maxlength="10" minlength="8" pattern="[0-9]{8,10}" autocomplete="off" required></div>
+          <div class="field"><label>Gate pass number (Unique ID)</label><input type="text" name="gatePass" placeholder="8 to 10 digit gate pass number" inputmode="numeric" maxlength="10" minlength="8" pattern="[0-9]{8,10}" autocomplete="off" required></div>
         </div>
         <div class="field"><label>Designation</label>
           <select name="post" required><option value="">Select Designation</option>${POSTS.map(p=>`<option value="${p}">${p} (${POST_FULL[p]})</option>`).join('')}</select>
