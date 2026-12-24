@@ -4851,6 +4851,11 @@ function adminExamQuestions(){
       <button class="icon-del-btn" type="button" data-delexam="${ex.id}" title="Delete this exam" aria-label="Delete exam">${icon('trash',16)}</button></div>
     </div>
     ${QB_STATE.editId?`<div class="info-box">You are editing question #${qs.findIndex(q=>q.id===QB_STATE.editId)+1}.</div>`:''}
+    ${QB_STATE.editId?'':`
+    <div style="margin-bottom:14px;">
+      <button class="btn btn-primary" type="button" id="mcqImportBtn">⬆ Upload TXT file</button>
+      <input type="file" id="mcqImportFile" accept=".txt,text/plain" style="display:none;">
+    </div>`}
     <form id="addQForm">
       ${qLang==='both'?`
       <div class="field-row">
@@ -4873,6 +4878,7 @@ function adminExamQuestions(){
   <div class="card">
     <div class="panel-head">
       <div><h2>Questions in this exam (${qs.length})</h2></div>
+      ${qs.length?`<button class="btn btn-primary" id="mcqExportBtn" type="button">⬇ Export TXT</button>`:''}
       ${qs.some(q=>!isQPublished(q))?`<button class="btn btn-primary" id="publishAllBtn" type="button" title="Publish every draft question in this exam so it appears on the security person site">✓ Done — publish all drafts</button>`:''}
     </div>
     ${qs.length===0?emptyState('clipboard','No question yet','Add the first question from above.'):
@@ -4914,6 +4920,98 @@ function renderOptBuilders(qLang){
       </div>
       <input type="file" accept="image/*" data-imginput="${i}" style="display:none;">
     </div>`).join('');
+}
+/* ---- MCQ TXT import / export ---- */
+let MCQ_BUSY = false;
+function parseMcqTxt(text){
+  const list = [], errors = [];
+  let cur = null, last = null;
+  const finish = ()=>{
+    if(!cur) return;
+    const bad = [];
+    if(!cur.text) bad.push('question khali hai');
+    if(cur.opts.filter(Boolean).length!==4) bad.push('4 options (A-D) nahi mile');
+    if(cur.correct<0) bad.push('sahi uttar nahi mila');
+    if(cur.dup) bad.push('option ya answer do baar likha hai');
+    if(bad.length) errors.push('Question '+cur.no+': '+bad.join(', ')); else list.push(cur);
+    cur = null;
+  };
+  String(text).replace(/^\uFEFF/,'').split(/\r\n|\r|\n/).forEach((raw,n)=>{
+    const line = raw.trim();
+    if(!line){ last = null; return; }
+    let m;
+    if((m = line.match(/^(?:Q\.?\s*)?(\d+)\s*[.)]\s+(.*)$/i))){ finish(); cur = {no:m[1], text:m[2].trim(), opts:['','','',''], correct:-1}; last = 'q'; }
+    else if(cur && (m = line.match(/^\(?([A-D])\s*[).]\s*(.*)$/i))){ const i = 'ABCD'.indexOf(m[1].toUpperCase()); if(cur.opts[i]) cur.dup = true; cur.opts[i] = m[2].trim(); last = i; }
+    else if(cur && (m = line.match(/^(?:सही\s*उत्तर|उत्तर|Correct\s*Answer|Answer|Ans)\s*(?:\(\s*Answer\s*\))?\s*[:\-]\s*\(?([A-D])(?![A-Za-z])/i))){ if(cur.correct>=0) cur.dup = true; cur.correct = 'ABCD'.indexOf(m[1].toUpperCase()); last = null; }
+    else if(cur && last==='q') cur.text += '\n'+line;
+    else if(cur && last!==null) cur.opts[last] += ' '+line;
+    else errors.push('Line '+(n+1)+' samajh nahi aayi: '+line.slice(0,50));
+  });
+  finish();
+  return { list, errors };
+}
+/* "Hindi || English" wali line ko do hisson me todta hai */
+function mcqSplit(v){ const p = v.split('||'); return { hi:p[0].trim(), en:(p[1]||p[0]).trim() }; }
+async function importMcqTxt(file, ex){
+  if(MCQ_BUSY) return;
+  const { list, errors } = parseMcqTxt(await file.text());
+  if(errors.length || !list.length){
+    alert('File upload nahi hui, pehle ye theek karein:\n\n'+(errors.slice(0,8).join('\n') || 'Koi question nahi mila.'));
+    return;
+  }
+  const mode = ex.qLang || 'both';
+  const have = new Set(questionsForExam(ex.id).map(q=>String(mode==='en'?q.textEn:q.textHi).trim()));
+  const fresh = list.filter(x=>{ const k = mode==='both' ? mcqSplit(x.text).hi : x.text; if(have.has(k)) return false; have.add(k); return true; });
+  const skipped = list.length - fresh.length;
+  if(!fresh.length){ alert('Is file ke sabhi question is exam me pehle se hain.'); return; }
+  if(!(await uiConfirm(`${fresh.length} questions draft me add karein?${skipped?` (${skipped} duplicate chhod diye jayenge)`:''}`))) return;
+  MCQ_BUSY = true;
+  const btn = document.getElementById('mcqImportBtn');
+  let order = questionsForExam(ex.id).reduce((m,q)=>Math.max(m,q.order+1),0), done = 0;
+  try{
+    for(const x of fresh){
+      if(btn){ btn.disabled = true; btn.textContent = `Uploading ${done+1}/${fresh.length}…`; }
+      const t = mode==='both' ? mcqSplit(x.text) : {hi:x.text, en:x.text};
+      const question = {
+        id: uid('q'), examId: ex.id, order: order++, textEn: t.en, textHi: t.hi, optType: 'text',
+        options: x.opts.map(o=>mode==='both' ? {en:mcqSplit(o).en, hi:mcqSplit(o).hi} : {en:o, hi:o}),
+        correct: x.correct, published: false, createdAt: Date.now()
+      };
+      const {correct: _k, ...row} = question;
+      const {ok,error} = await dbWriteAdmin('questions','insert', toSnake(row));
+      if(!ok) throw error;
+      try{ await adminSetKey(question.id, question.correct); }
+      catch(e){ await dbWriteAdmin('questions','delete', null, {id: question.id}); throw e; }
+      if(!DB.questions.some(q=>q.id===question.id)) DB.questions.push(question);
+      done++;
+    }
+    showConfirmToast(`${done} questions draft me add ho gaye`);
+  }catch(err){
+    console.error(err);
+    alert(`${done}/${fresh.length} questions add hue, fir error aaya. Same file dobara upload karein, baki add ho jayenge.\n\n${(err&&err.message)||err}`);
+  }finally{ MCQ_BUSY = false; patch({}); }
+}
+function buildMcqTxt(ex, qs){
+  const mode = ex.qLang || 'both';
+  const clean = v=>String(v||'').replace(/\s*\n\s*/g,'\n').trim();
+  const val = (hi,en)=> mode==='en' ? clean(en) : (mode==='both' && clean(en)!==clean(hi)) ? clean(hi)+' || '+clean(en) : clean(hi);
+  return qs.map((q,i)=>[
+    `${i+1}. ${val(q.textHi,q.textEn)}`,
+    ...q.options.map((o,oi)=>`   ${letter(oi)}) ${val(o.hi,o.en).replace(/\n/g,' ')}`),
+    `   सही उत्तर (Answer): ${letter(q.correct)}`
+  ].join('\n')).join('\n\n')+'\n';
+}
+function exportMcqTxt(ex){
+  const all = questionsForExam(ex.id);
+  const qs = all.filter(q=>q.optType!=='image');
+  if(!qs.length){ alert('Export karne ke liye koi text question nahi hai.'); return; }
+  if(qs.some(q=>letter(q.correct)==='-')){ alert('Kuch questions ka answer load nahi hua. Page refresh karke dobara try karein.'); return; }
+  if(qs.length<all.length) alert(`${all.length-qs.length} image-option question TXT me nahi aa sakte, unhe chhod diya gaya hai.`);
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob(['\uFEFF'+buildMcqTxt(ex,qs)], {type:'text/plain;charset=utf-8'}));
+  a.download = (String(ex.nameEn||'exam').replace(/[\\/:*?"<>|]+/g,'_'))+'_MCQ.txt';
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(()=>URL.revokeObjectURL(a.href), 1000);
 }
 function bindAdminExamQuestions(){
   const ex = examById(S.adminExamId);
@@ -5068,6 +5166,13 @@ function bindAdminExamQuestions(){
     }
   }
   if(f) f.addEventListener('submit', e=>{ e.preventDefault(); saveQuestion(); });
+  const impBtn = document.getElementById('mcqImportBtn'), impFile = document.getElementById('mcqImportFile');
+  if(impBtn){
+    impBtn.addEventListener('click', ()=>impFile.click());
+    impFile.addEventListener('change', ()=>{ const file = impFile.files[0]; impFile.value = ''; if(file) importMcqTxt(file, ex); });
+  }
+  const expBtn = document.getElementById('mcqExportBtn');
+  if(expBtn) expBtn.addEventListener('click', ()=>exportMcqTxt(ex));
   const publishAllBtn = document.getElementById('publishAllBtn');
   if(publishAllBtn) publishAllBtn.addEventListener('click', ()=>{
     const drafts = questionsForExam(S.adminExamId).filter(q=>!isQPublished(q));
