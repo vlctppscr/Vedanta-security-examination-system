@@ -1236,6 +1236,25 @@ html[data-theme="light"] .vm-backdrop{ background:rgba(19,26,44,.38); }
   .vm-actions .btn{ width:100%; }
 }
 @media (prefers-reduced-motion:reduce){ .vm-backdrop,.vm-card{ transition:none; } }
+
+/* ===== mobile drawer + screen-fit fixes ===== */
+.nav-scrim{display:none;}
+.wrap *,.topbar *,.site-footer *,.admin-sidebar *{min-width:0;}
+.wrap img,.wrap video,.wrap canvas,.wrap svg,.wrap input,.wrap select,.wrap textarea{max-width:100%;}
+.wrap h1,.wrap h2,.wrap h3,.wrap p,.wrap label,.wrap .qtext,.wrap .opt,.wrap .item-row{overflow-wrap:anywhere;}
+.wrap .table-wrap{max-width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch;}
+.wrap .table-wrap :is(th,td){overflow-wrap:normal;}
+.panel-head{flex-wrap:wrap;}
+@media (max-width:767px), (max-height:500px) and (pointer:coarse){
+  body.admin-sidebar-open{overflow:hidden;}
+  body.admin-sidebar-open main{margin-left:0;}
+  .nav-scrim{display:block;position:fixed;left:0;right:0;bottom:0;top:var(--hdr-h,64px);z-index:18;
+    background:rgba(0,0,0,.5);-webkit-backdrop-filter:blur(5px);backdrop-filter:blur(5px);
+    opacity:0;visibility:hidden;transition:opacity .35s,visibility .35s;touch-action:none;}
+  body.admin-sidebar-open .nav-scrim{opacity:1;visibility:visible;}
+  .admin-sidebar{z-index:19;height:calc(100vh - var(--hdr-h,64px));height:calc(100dvh - var(--hdr-h,64px));}
+  .admin-nav{flex:1;min-height:0;overscroll-behavior:contain;padding-bottom:calc(14px + env(safe-area-inset-bottom,0px));}
+}
 </style>
 </head>
 <body>
@@ -1727,7 +1746,7 @@ function listDetailHtml(kind, scope, q, searchVal, suffix){
     mono = kind==='attend' ? [0,2,3,5,6] : [0,2,3,5];
   } else if(kind.indexOf('post:')===0){
     const pp = kind.slice(5);
-    title = 'Guards by designation \u2014 ' + pp;
+    title = 'Security personnel by designation \u2014 ' + pp;
     head = ['S.No.','Name','Gate pass','Mobile','Designation','Registered on'];
     rows = guardRows(recByReg(DB.guards.filter(g=>(((g.post||'').trim())||'Not set')===pp)));
     mono = [0,2,3,5];
@@ -2787,6 +2806,12 @@ let WINDOW_RESIZE_BOUND = false;
 /* Matches the sidebar's CSS transition duration (.55s) — the actual tab
    switch is deferred until the close animation has visibly finished. */
 const SIDEBAR_ANIM_MS = 560;
+/* Mobile keeps its own choice on this device, off unless switched on. */
+function isMobileView(){ return window.matchMedia('(max-width:767px), (max-height:500px) and (pointer:coarse)').matches; }
+function sidebarStaysOpen(){
+  if(!isMobileView()) return !!SITE_SETTINGS.sidebarAlwaysOpen;
+  try{ return localStorage.getItem('mobSidebarStay')==='1'; }catch(e){ return false; }
+}
 function bindGlobal(){
   document.querySelectorAll('[data-act="home"]').forEach(el=>{
     /* double-click used to fire the click handler twice in a row (and could
@@ -2807,9 +2832,10 @@ function bindGlobal(){
     el.addEventListener('click', toggle);
     el.addEventListener('keydown', e=>{ if(e.key==='Enter'||e.key===' '){ e.preventDefault(); toggle(); } });
   });
+  document.querySelectorAll('[data-navclose]').forEach(el=>el.addEventListener('click',()=>setAdminSidebarOpen(false)));
   document.querySelectorAll('.admin-sidebar [data-navto]').forEach(el=>el.addEventListener('click',()=>{
     const id = el.getAttribute('data-navto');
-    if(SITE_SETTINGS.sidebarAlwaysOpen){
+    if(sidebarStaysOpen()){
       // stays open — no slide-shut animation, no width-shrink delay
       resetQB(); goRoot({adminTab:id, adminNavOpen:true});
       return;
@@ -2981,7 +3007,7 @@ function screenGuardAuth(){
   return `
   <div class="wrap-narrow">
   <div class="card">
-    <div class="panel-head"><div><h2>Security Personnel</h2><p>Log in with your registered mobile number and PIN, or register the first time.</p></div></div>
+    <div class="panel-head"><div><h2>Security Personnel</h2></div></div>
     <div class="tabs">
       <div class="tab ${tab==='login'?'active':''}" data-tab="login">Login</div>
       <div class="tab ${tab==='register'?'active':''}" data-tab="register">Register (first time)</div>
@@ -3008,7 +3034,7 @@ function screenGuardAuth(){
           <div class="field"><label>Set a 4-digit PIN</label><div class="pw-wrap"><input type="password" name="pin" maxlength="4" inputmode="numeric" pattern="[0-9]{4}" placeholder="••••" required><button type="button" class="pw-eye" data-pwtoggle>${icon('eye',17)}</button></div></div>
           <div class="field"><label>Confirm PIN</label><div class="pw-wrap"><input type="password" name="pin2" maxlength="4" inputmode="numeric" pattern="[0-9]{4}" placeholder="••••" required><button type="button" class="pw-eye" data-pwtoggle>${icon('eye',17)}</button></div></div>
         </div>
-        <div class="field hint" style="margin-top:-6px;">One-time registration. Next time, log in with your mobile number + this PIN — remember it, and avoid writing it down anywhere.</div>
+        <div class="field hint" style="margin-top:-6px;">Remember this PIN. You will need it to log in.</div>
         <button class="btn btn-primary btn-block" type="submit" style="margin-top:6px;">Register &amp; continue</button>
       </form>
     `}
@@ -3094,7 +3120,7 @@ function screenGuardDashboard(){
   const g = findGuard(SESSION.mobile);
   const seen = (g && g.seenExams) || [];
   return `
-  <div class="panel-head"><div><h2>Select month</h2><p>Choose a month to see its exam sections.</p></div>
+  <div class="panel-head"><div><h2>Select month</h2></div>
     <button class="btn btn-sm" data-act="myexams">${icon('doc',15)} My previous exams</button>
   </div>
   ${months.length===0 ? emptyState('empty','No month is open right now','The admin will unlock this month\'s exams soon. Please check back later.') :
@@ -3146,7 +3172,7 @@ function screenGuardMonth(){
   const exams = guardVisibleExamsForMonth(m.id).map((ex,i)=>({ex,i,r:_rank(ex)}))
     .sort((x,y)=>(x.r-y.r)||(x.i-y.i)).map(o=>o.ex);
   return `
-  <div class="panel-head"><div><h2>${esc(m.label)}</h2><p>This month's exam sections are listed below.</p></div></div>
+  <div class="panel-head"><div><h2>${esc(m.label)}</h2></div></div>
   ${exams.length===0 ? emptyState('doc','No exam in this month yet','Exam sections will appear here once the admin creates them.') :
   `<div class="grid">${exams.map(ex=>{
     const att = latestAttempt(SESSION.mobile, ex.id);
@@ -3430,7 +3456,7 @@ function screenMyExams(){
   const order = monthsForGuardAll().map(m=>m.id).filter(id=>groups.has(id));
   groups.forEach((v,k)=>{ if(!order.includes(k)) order.push(k); });
   return `
-  <div class="panel-head"><div><h2>My previous exams</h2><p>Month-wise details of all the exams you have attended.</p></div></div>
+  <div class="panel-head"><div><h2>My previous exams</h2></div></div>
   ${list.length===0 ? emptyState('doc','No exam attempted yet','Select a month to start taking an exam.') :
   order.map(mid=>{
     const m = monthById(mid); const items = groups.get(mid);
@@ -3534,7 +3560,7 @@ function screenAdminAuth(){
   return `
   <div class="wrap-narrow">
   <div class="card">
-    <div class="panel-head"><div><h2>Admin</h2><p>Log in with your admin mobile number and password.</p></div></div>
+    <div class="panel-head"><div><h2>Admin</h2></div></div>
     ${S.formError?`<div class="error-box">${esc(S.formError)}</div>`:''}
     <div class="info-box">New admin accounts can only be created by the site owner through the Supabase dashboard — no one can create an admin account from this page.</div>
     <form id="adminLoginForm">
@@ -3597,6 +3623,7 @@ function adminSidebarHtml(){
     ['settings',icon('gear',15),'Site Settings'],
   ];
   return `
+  <div class="nav-scrim" data-navclose></div>
   <div class="admin-sidebar${navOpen?' open':''}" data-tab="${tab}">
     <div class="admin-nav">
       ${nav.map(([id,ic,label])=>`<button class="${tab===id?'active':''}" data-navto="${id}" title="${label.replace(/&amp;/g,'&')}">${ic}<span class="label">${label}</span></button>`).join('')}
@@ -3823,13 +3850,13 @@ function adminDashboard(){
   /* ---- recent activity ---- */
   const recent = atts.slice().sort((a,b)=>b.submittedAt-a.submittedAt).slice(0,3);
 
-  const card = (cls, title, sub, body, delay) => `<div class="card d-card d-rise ${cls}" style="--d:${delay}ms"><div class="d-card-h"><h3>${title}</h3><p>${sub}</p></div><div class="d-body"><div class="d-fill">${body}</div></div></div>`;
+  const card = (cls, title, sub, body, delay) => `<div class="card d-card d-rise ${cls}" style="--d:${delay}ms"><div class="d-card-h"><h3>${title}</h3></div><div class="d-body"><div class="d-fill">${body}</div></div></div>`;
 
   return `
   <div class="dash ${animate?'dash-anim':''}" id="dashRoot">
     <div class="d-head d-rise">
       <div><h2>Dashboard <span class="d-live"><i></i>Live</span></h2>
-        <p>Overview of guards, exams and results${monthSel?` — ${esc(monthById(monthSel).label)}`:' — all months'}${typeSel?` — ${esc(typeSel)}`:' — all exam types'}.</p></div>
+        <p>Overview of security personnel, exams and results${monthSel?` — ${esc(monthById(monthSel).label)}`:' — all months'}${typeSel?` — ${esc(typeSel)}`:' — all exam types'}.</p></div>
       <div class="d-filters" style="display:flex;gap:14px;flex-wrap:wrap;align-items:center;">
       <div class="d-filter"><label for="dashMonthSel">Month</label>
         <select id="dashMonthSel"><option value="">All months</option>${months.slice().reverse().map(m=>`<option value="${m.id}" ${m.id===monthSel?'selected':''}>${esc(m.label)}</option>`).join('')}</select></div>
@@ -3843,13 +3870,13 @@ function adminDashboard(){
         atts.length ? dashAreaChart(dayVals,dayLabels) : dashEmpty('No Attend yet'), 350)}
       ${card('c3','Score distribution','How guards performed',
         atts.length ? `${dashDonut(buckets, atts.length, 'Attend')}<div class="d-legend">${buckets.map(b=>`<span class="d-click" data-dview="${b.view}" title="View details" style="cursor:pointer"><i style="background:${b.color}"></i>${b.label}<b>${b.value}</b></span>`).join('')}</div>` : dashEmpty('No Attend yet'), 420)}
-      ${card('c3','Participation','Guards who Attend at least one exam',
+      ${card('c3','Participation','Security personnel who attended at least one exam',
         nG ? `${dashDonut([{label:'Attend',view:'attend',value:attemptedGuards.size,color:DASH_COL.green},{label:'Not Attend',view:'notattend',value:notAttN,color:DASH_COL.amber}], partPct.toFixed(0)+'%', 'participation')}<div class="d-legend"><span class="d-click" data-dview="attend" title="View details" style="cursor:pointer"><i style="background:${DASH_COL.green}"></i>Attend<b>${attemptedGuards.size}</b></span><span class="d-click" data-dview="notattend" title="View details" style="cursor:pointer"><i style="background:${DASH_COL.amber}"></i>Not Attend<b>${Math.max(0,nG-attemptedGuards.size)}</b></span></div>` : dashEmpty('No guards registered yet'), 490)}
       ${card('c4','Month-wise average score','Average % · last 8 months',
         monthItems.length ? dashColumns(monthItems) : dashEmpty('No months added yet'), 560)}
       ${card('c4','Exam type performance','Average score by exam type',
         typeRows.length ? dashHBars(typeRows, true) : dashEmpty('No Attend yet'), 630)}
-      ${card('c4','Guards by designation','Registered Security personnel per designation',
+      ${card('c4','Security personnel by designation','Registered Security personnel per designation',
         postRows.length ? dashHBars(postRows, true) : dashEmpty('No guards registered yet'), 700)}
       ${card('c4','Toughest questions','Lowest accuracy first',
         hardest.length ? dashHBars(hardest.map(h=>({label:dashShort(h.q.textEn||h.q.textHi,48)+(h.ex&&h.ex.examType?`  ·  ${h.ex.examType}`:''), view:'q:'+h.q.id, pct:h.acc, color:dashColorFor(h.acc), text:`${h.acc.toFixed(0)}% <small>· ${h.tot}</small>`}))) : dashEmpty('No answered questions yet'), 770)}
@@ -3916,7 +3943,7 @@ function adminSiteSettings(){
   const year = new Date().getFullYear();
   const footerOn = s.footerEnabled!==false;
   const clockOn = !!s.showClock;
-  const sidebarAlwaysOn = !!s.sidebarAlwaysOpen;
+  const sidebarAlwaysOn = isMobileView() ? sidebarStaysOpen() : !!s.sidebarAlwaysOpen;
   const hasLogo = !!s.logoImg;
   const stab = (S.settingsTab==='hero' || S.settingsTab==='look') ? S.settingsTab : 'general';
   const bt = boxTransparency();
@@ -3928,7 +3955,7 @@ function adminSiteSettings(){
   </div>`;
   const all = `
   <div class="card">
-    <div class="panel-head"><div><h2>Appearance</h2><p>These apply instantly, site-wide, for every visitor.</p></div></div>
+    <div class="panel-head"><div><h2>Appearance</h2></div></div>
     <div class="field"><label>Theme</label>
       <div class="lang-toggle" id="themeToggle" style="width:fit-content;flex-wrap:wrap;">
         <button type="button" class="${(!s.theme||s.theme==='dark')?'active':''}" data-theme-choice="dark">🌙 Dark</button>
@@ -3964,7 +3991,7 @@ function adminSiteSettings(){
   </div>
   <!--@look-->
   <div class="card" style="margin-top:16px;">
-    <div class="panel-head"><div><h2>Header &amp; footer transparency</h2><p>0% = solid bar, 100% = fully see-through. Works with or without a poster — the page or full-screen image behind shows through.</p></div></div>
+    <div class="panel-head"><div><h2>Header &amp; footer transparency</h2></div></div>
     ${BAR_META.map(b=>{ const t = barTransparency(b.key); return `<div class="range-row" style="margin-top:0;margin-bottom:10px;">
       <span class="rl" style="width:64px;">${b.title}</span>
       <input type="range" min="0" max="100" step="5" value="${t}" data-bar="${b.key}">
@@ -3973,7 +4000,7 @@ function adminSiteSettings(){
     </div>`; }).join('')}
   </div>
   <div class="card" style="margin-top:16px;">
-    <div class="panel-head"><div><h2>Logo</h2><p>A small round PNG / JPG logo. It replaces the official Vedanta logo everywhere — header, footer, loading screen and browser tab.</p></div></div>
+    <div class="panel-head"><div><h2>Logo</h2></div></div>
     <div class="logo-setting">
       ${brandIconHtml('', 64, 30)}
       <div class="bg-actions" style="margin:0;">
@@ -3984,14 +4011,14 @@ function adminSiteSettings(){
     </div>
   </div>
   <div class="card" style="margin-top:16px;">
-    <div class="panel-head"><div><h2>Backgrounds &amp; posters</h2><p>Images stay behind the logo, text and boxes. Blur softens the picture; Dim darkens it so text stays readable. "Use default" brings back the current look. (The home page's own background is set from the Hero page tab.)</p></div></div>
+    <div class="panel-head"><div><h2>Backgrounds &amp; posters</h2></div></div>
     <div class="bg-list">${BG_META.map(bgItemHtml).join('')}</div>
     <div class="divider" style="margin:6px 0 14px;"></div>
     <button type="button" class="btn btn-sm btn-danger" id="resetBrandingBtn">Reset logo &amp; all images to default</button>
   </div>
   <!--@/look-->
   <div class="card" style="margin-top:16px;">
-    <div class="panel-head"><div><h2>Site settings</h2><p>Customise the footer shown at the bottom of every page — organisation name, contact details and the copyright line.</p></div></div>
+    <div class="panel-head"><div><h2>Site settings</h2></div></div>
     <form id="siteSettingsForm">
       <div class="field"><label>Organisation / site name</label><input type="text" name="orgName" value="${esc(s.orgName)}" placeholder="Vedanta Security Exam Portal"></div>
       <div class="field-row">
@@ -4004,7 +4031,7 @@ function adminSiteSettings(){
     </form>
   </div>
   <div class="card" style="margin-top:16px;">
-    <div class="panel-head"><div><h2>Preview</h2><p>This is exactly what visitors will see at the bottom of the page.</p></div></div>
+    <div class="panel-head"><div><h2>Preview</h2></div></div>
     <div id="settingsFooterPreview" style="border:1px solid var(--line);border-radius:var(--radius);overflow:hidden;">${footerOn ? footerHtml() : '<p style="padding:16px;color:var(--muted);font-size:13px;margin:0;">Footer is currently hidden site-wide.</p>'}</div>
   </div>
   <details style="margin-top:16px;color:var(--muted);font-size:12.5px;">
@@ -4082,7 +4109,7 @@ create policy "site-media all" on storage.objects
   const generalCards = all.replace(/<!--@look-->[\s\S]*?<!--@\/look-->/, '');
   const boxesCard = `
   <div class="card">
-    <div class="panel-head"><div><h2>Boxes &amp; borders</h2><p>Transparency of every box on the site (cards, tiles, panels, menus) and the border lines of the header and footer.</p></div></div>
+    <div class="panel-head"><div><h2>Boxes &amp; borders</h2></div></div>
     <div class="field">
       <label>All boxes transparency</label>
       <div class="range-row" style="margin:0;">
@@ -4090,7 +4117,7 @@ create policy "site-media all" on storage.objects
         <span class="rv" id="rv_boxAlpha">${bt<0?'Auto':bt+'%'}</span>
         <button type="button" class="btn btn-sm" id="boxAlphaReset" ${bt<0?'disabled':''}>Use default</button>
       </div>
-      <div class="help">0% = solid boxes, 100% = fully see-through. "Auto" keeps the default look. Works best with a full-screen image behind.</div>
+      
     </div>
     <div class="field">
       <label>Header border line</label>
@@ -4127,11 +4154,11 @@ function heroSettingsHtml(){
   const heroBgPreview = bgCfg('hero').url ? bgLayerHtml('hero') : bgLayerHtml('site');
   return `
   <div class="card">
-    <div class="panel-head"><div><h2>Background</h2><p>Full-screen image or looping video behind the home page only. Leave empty to use the site's "Whole site" background instead.</p></div></div>
+    <div class="panel-head"><div><h2>Background</h2></div></div>
     <div class="bg-list">${bgItemHtml(HERO_BG_META)}</div>
   </div>
   <div class="card" style="margin-top:16px;">
-    <div class="panel-head"><div><h2>Hero page — live preview</h2><p>This is the home page visitors see first. Everything below updates here instantly.</p></div></div>
+    <div class="panel-head"><div><h2>Hero page — live preview</h2></div></div>
     <div class="hero-preview">${heroBgPreview}<div class="hero-preview-inner" id="heroPreviewInner">${screenHome(true)}</div></div>
     <div class="hero-box-toolbar-row">
       <div class="help" style="margin:0;">${(s.heroBoxes||[]).length} of 4 boxes/text blocks. Drag the dark strip to move, drag the gold corner to resize.</div>
@@ -4144,10 +4171,10 @@ function heroSettingsHtml(){
     <div class="pal-list">${HERO_PALETTES.map((p,i)=>`<button type="button" class="pal" data-palette="${i}">
       <span class="sw"><i style="background:${p.c.heroColHead}"></i><i style="background:${p.c.heroColHead2}"></i><i style="background:${p.c.heroColBoxBg}"></i><i style="background:${p.c.heroColAccent}"></i></span>
       ${esc(p.name)}<small>${esc(p.fh)} + ${esc(p.fb)}</small></button>`).join('')}</div>
-    <div class="help">Pick a theme as a starting point, then change any colour or font below.</div>
+    
   </div>
   <div class="card" style="margin-top:16px;">
-    <div class="panel-head"><div><h2>Text</h2><p>Leave a box empty to keep the default wording (shown greyed inside the box).</p></div></div>
+    <div class="panel-head"><div><h2>Text</h2></div></div>
     <div class="field field-wide"><label>Heading</label><input type="text" maxlength="80" data-hero-text="heroTitle" value="${v('heroTitle')}" placeholder="${esc(D.heroTitle)}"></div>
     <div class="field"><label>Paragraph</label><textarea rows="3" maxlength="300" data-hero-text="heroText" placeholder="${esc(D.heroText)}">${v('heroText')}</textarea></div>
     <div class="field-row">
@@ -4160,7 +4187,7 @@ function heroSettingsHtml(){
     </div>
   </div>
   <div class="card" style="margin-top:16px;">
-    <div class="panel-head"><div><h2>Fonts, size &amp; position</h2><p>Premium Google fonts load only when chosen, so the site stays fast.</p></div></div>
+    <div class="panel-head"><div><h2>Fonts, size &amp; position</h2></div></div>
     <div class="field-row">
       <div class="field"><label>Heading font</label>${fontSel('heroFontHead')}</div>
       <div class="field"><label>Text &amp; boxes font</label>${fontSel('heroFontBody')}</div>
@@ -4174,7 +4201,7 @@ function heroSettingsHtml(){
     </div>
   </div>
   <div class="card" style="margin-top:16px;">
-    <div class="panel-head"><div><h2>Colours</h2><p>Pick any colour, or press "Default" to go back to the original.</p></div></div>
+    <div class="panel-head"><div><h2>Colours</h2></div></div>
     <div class="col-list">
       ${colorRow('heroColHead','Heading')}
       ${colorRow('heroColHead2','Heading (gradient end)')}
@@ -4184,7 +4211,7 @@ function heroSettingsHtml(){
       ${colorRow('heroColBoxText','Box text')}
       ${colorRow('heroColAccent','Accent (icons, hover)')}
     </div>
-    <div class="help">Heading: set only the first colour for a solid heading, or both for a gradient.</div>
+    
     <div class="divider" style="margin:16px 0 14px;"></div>
     <button type="button" class="btn btn-sm btn-danger" id="resetHeroBtn">Reset hero page to default</button>
   </div>`;
@@ -4542,6 +4569,12 @@ function bindAdminSiteSettings(){
   });
   const sidebarAlwaysToggle = document.getElementById('sidebarAlwaysToggle');
   if(sidebarAlwaysToggle) sidebarAlwaysToggle.addEventListener('change', ()=>{
+    if(isMobileView()){
+      try{ localStorage.setItem('mobSidebarStay', sidebarAlwaysToggle.checked?'1':'0'); }catch(e){}
+      const lb = sidebarAlwaysToggle.closest('.field')?.querySelector('.switch-label');
+      if(lb) lb.textContent = sidebarAlwaysToggle.checked ? 'Always shown — stays open after picking a menu item' : 'Auto-hides after picking a menu item';
+      return;
+    }
     saveSiteSettingPartial({sidebarAlwaysOpen:sidebarAlwaysToggle.checked}, sidebarAlwaysToggle.checked ? 'Sidebar will stay open' : 'Sidebar will auto-hide again');
   });
   bindBrandingSettings();
@@ -4583,7 +4616,7 @@ function adminMonths(){
   const defYear = S.newYearSel!=null ? S.newYearSel : now.getFullYear();
   return `
   <div class="card">
-    <div class="panel-head"><div><h2>Months</h2><p>Har month ke andar exam sections banayein.</p></div></div>
+    <div class="panel-head"><div><h2>Months</h2></div></div>
     <form id="addMonthForm" style="display:flex;gap:10px;margin-bottom:18px;flex-wrap:wrap;align-items:flex-end;">
       <div class="field" style="margin-bottom:0;min-width:170px;">
         <label>Month</label>
@@ -4713,7 +4746,7 @@ function adminMonthDetail(monthId){
   const exams = examsForMonth(monthId);
   return `
   <div class="card">
-    <div class="panel-head"><div><h2>${esc(m.label)}</h2><p>Exam sections for this month. <b>Pre OJT / Post OJT</b> exams are link-only: they are hidden from the security persons' month list — use the <b>Link</b> button to share them with this month's new joiners.</p></div>
+    <div class="panel-head"><div><h2>${esc(m.label)}</h2><p><b>Pre OJT / Post OJT</b> exams are link-only. Share them using the <b>Link</b> button.</p></div>
       <button class="icon-del-btn" type="button" data-delmonth="${m.id}" title="Delete this month" aria-label="Delete month">${icon('trash',16)}</button></div>
     <form id="addExamForm" style="margin-bottom:18px;">
       <div class="field" style="max-width:520px;">
@@ -4929,10 +4962,10 @@ function parseMcqTxt(text){
   const finish = ()=>{
     if(!cur) return;
     const bad = [];
-    if(!cur.text) bad.push('question khali hai');
-    if(cur.opts.filter(Boolean).length!==4) bad.push('4 options (A-D) nahi mile');
-    if(cur.correct<0) bad.push('sahi uttar nahi mila');
-    if(cur.dup) bad.push('option ya answer do baar likha hai');
+    if(!cur.text) bad.push('question is empty');
+    if(cur.opts.filter(Boolean).length!==4) bad.push('4 options (A-D) not found');
+    if(cur.correct<0) bad.push('correct answer not found');
+    if(cur.dup) bad.push('an option or answer is written twice');
     if(bad.length) errors.push('Question '+cur.no+': '+bad.join(', ')); else list.push(cur);
     cur = null;
   };
@@ -4945,7 +4978,7 @@ function parseMcqTxt(text){
     else if(cur && (m = line.match(/^(?:सही\s*उत्तर|उत्तर|Correct\s*Answer|Answer|Ans)\s*(?:\(\s*Answer\s*\))?\s*[:\-]\s*\(?([A-D])(?![A-Za-z])/i))){ if(cur.correct>=0) cur.dup = true; cur.correct = 'ABCD'.indexOf(m[1].toUpperCase()); last = null; }
     else if(cur && last==='q') cur.text += '\n'+line;
     else if(cur && last!==null) cur.opts[last] += ' '+line;
-    else errors.push('Line '+(n+1)+' samajh nahi aayi: '+line.slice(0,50));
+    else errors.push('Line '+(n+1)+' could not be read: '+line.slice(0,50));
   });
   finish();
   return { list, errors };
@@ -4956,15 +4989,15 @@ async function importMcqTxt(file, ex){
   if(MCQ_BUSY) return;
   const { list, errors } = parseMcqTxt(await file.text());
   if(errors.length || !list.length){
-    alert('File upload nahi hui, pehle ye theek karein:\n\n'+(errors.slice(0,8).join('\n') || 'Koi question nahi mila.'));
+    alert('The file was not uploaded. Please fix these errors first:\n\n'+(errors.slice(0,8).join('\n') || 'No questions found.'));
     return;
   }
   const mode = ex.qLang || 'both';
   const have = new Set(questionsForExam(ex.id).map(q=>String(mode==='en'?q.textEn:q.textHi).trim()));
   const fresh = list.filter(x=>{ const k = mode==='both' ? mcqSplit(x.text).hi : x.text; if(have.has(k)) return false; have.add(k); return true; });
   const skipped = list.length - fresh.length;
-  if(!fresh.length){ alert('Is file ke sabhi question is exam me pehle se hain.'); return; }
-  if(!(await uiConfirm(`${fresh.length} questions draft me add karein?${skipped?` (${skipped} duplicate chhod diye jayenge)`:''}`))) return;
+  if(!fresh.length){ alert('All questions in this file are already in this exam.'); return; }
+  if(!(await uiConfirm(`Add ${fresh.length} questions to the draft?${skipped?` (${skipped} duplicates will be skipped)`:''}`))) return;
   MCQ_BUSY = true;
   const btn = document.getElementById('mcqImportBtn');
   let order = questionsForExam(ex.id).reduce((m,q)=>Math.max(m,q.order+1),0), done = 0;
@@ -4985,10 +5018,10 @@ async function importMcqTxt(file, ex){
       if(!DB.questions.some(q=>q.id===question.id)) DB.questions.push(question);
       done++;
     }
-    showConfirmToast(`${done} questions draft me add ho gaye`);
+    showConfirmToast(`${done} questions added to the draft`);
   }catch(err){
     console.error(err);
-    alert(`${done}/${fresh.length} questions add hue, fir error aaya. Same file dobara upload karein, baki add ho jayenge.\n\n${(err&&err.message)||err}`);
+    alert(`${done}/${fresh.length} questions were added before an error occurred. Upload the same file again to add the rest.\n\n${(err&&err.message)||err}`);
   }finally{ MCQ_BUSY = false; patch({}); }
 }
 function buildMcqTxt(ex, qs){
@@ -5004,9 +5037,9 @@ function buildMcqTxt(ex, qs){
 function exportMcqTxt(ex){
   const all = questionsForExam(ex.id);
   const qs = all.filter(q=>q.optType!=='image');
-  if(!qs.length){ alert('Export karne ke liye koi text question nahi hai.'); return; }
-  if(qs.some(q=>letter(q.correct)==='-')){ alert('Kuch questions ka answer load nahi hua. Page refresh karke dobara try karein.'); return; }
-  if(qs.length<all.length) alert(`${all.length-qs.length} image-option question TXT me nahi aa sakte, unhe chhod diya gaya hai.`);
+  if(!qs.length){ alert('There are no text questions to export.'); return; }
+  if(qs.some(q=>letter(q.correct)==='-')){ alert('Some answers did not load. Refresh the page and try again.'); return; }
+  if(qs.length<all.length) alert(`${all.length-qs.length} image-option questions cannot be exported to TXT and were skipped.`);
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob(['\uFEFF'+buildMcqTxt(ex,qs)], {type:'text/plain;charset=utf-8'}));
   a.download = (String(ex.nameEn||'exam').replace(/[\\/:*?"<>|]+/g,'_'))+'_MCQ.txt';
@@ -5245,7 +5278,7 @@ function adminResults(){
     <div class="stat-box clickable" data-resbox="gfail"><div class="n" style="color:var(--red);">${pf.fail}</div><div class="l">Fail</div><span class="pct" style="--pc:var(--red);">${pctStr(pf.fail,attSet.size)}</span></div>
   </div>
   <div class="card">
-    <div class="panel-head"><div><h2>Results${isAll?' <span class="chip">All exam types</span>':(selExamObj&&selExamObj.examType?` <span class="chip">${esc(selExamObj.examType)}</span>`:'')}</h2><p>Select a month and exam to view results, or export to Excel.</p></div></div>
+    <div class="panel-head"><div><h2>Results${isAll?' <span class="chip">All exam types</span>':(selExamObj&&selExamObj.examType?` <span class="chip">${esc(selExamObj.examType)}</span>`:'')}</h2></div></div>
     <div class="field-row" style="margin-bottom:18px;">
       <div class="field" style="margin-bottom:0;"><label>Month</label>
         <select id="filterMonth">${months.map(m=>`<option value="${m.id}" ${m.id===selMonth?'selected':''}>${esc(m.label)}</option>`).join('')}</select>
@@ -5534,9 +5567,9 @@ function adminMasterData(){
   const { attend, notAttend } = masterDataAttendance();
   const mdPF = masterDataPassFail();
   return `
-  ${monthNumsPresent.length===0?emptyState('calendar','No month added yet','Pehle "Months &amp; Exams" me month aur exam section add karein.'):
-  !selMonthRec?emptyState('calendar','This month/year has no data','Kripya koi aur Month/Year chunein.'):
-  examsInMonth.length===0?emptyState('doc','No exam section in this month','Is month me abhi koi exam section nahin hai.'):`
+  ${monthNumsPresent.length===0?emptyState('calendar','No month added yet','Add a month and exam section in "Months &amp; Exams" first.'):
+  !selMonthRec?emptyState('calendar','This month/year has no data','Please choose another month or year.'):
+  examsInMonth.length===0?emptyState('doc','No exam section in this month','This month has no exam section yet.'):`
   <div class="stat-row-3 stat-row-5" style="margin-bottom:16px;">
     <div class="stat-box clickable" data-mdbox="registered"><div class="n">${totalGuards}</div><div class="l">Registered Security personnel</div><span class="pct" style="--pc:var(--blue);">${totalGuards>0?'100%':'0%'}</span></div>
     <div class="stat-box clickable" data-mdbox="attend"><div class="n" style="color:var(--green);">${attend.length}</div><div class="l">Attend</div><span class="pct" style="--pc:var(--green);">${pctStr(attend.length,totalGuards)}</span></div>
@@ -5545,7 +5578,7 @@ function adminMasterData(){
     <div class="stat-box clickable" data-mdbox="fail"><div class="n" style="color:var(--red);">${mdPF.fail.length}</div><div class="l">Fail</div><span class="pct" style="--pc:var(--red);">${pctStr(mdPF.fail.length,attend.length)}</span></div>
   </div>`}
   <div class="card" style="margin-bottom:16px;">
-    <div class="panel-head"><div><h2>Master Data</h2><p>Month, year aur exam type chuniye — registered, attend aur not-attend security persons dekhne ke liye.</p></div>
+    <div class="panel-head"><div><h2>Master Data</h2></div>
       <div class="mdhead-actions"><button class="btn btn-primary btn-sm" type="button" id="mdMasterExportBtn">⬇ Master Results Export</button><button class="btn btn-primary btn-sm" type="button" id="mdMonthSummaryBtn">⬇ Month Summary Export</button></div></div>
     <div class="field-row">
       <div class="field" style="margin-bottom:0;">
@@ -5576,7 +5609,7 @@ function adminMasterDataGuardSearch(){
   const results = q ? DB.guards.filter(g=> g.gatePass.toLowerCase().includes(q) || g.name.toLowerCase().includes(q) || g.mobile.includes(q) || String(g.post||'').toLowerCase().includes(q)) : [];
   return `
   <div class="card" style="margin-bottom:16px;">
-    <div class="panel-head"><div><h2>Search security person</h2><p>Search by name, gate pass number, or mobile number.</p></div></div>
+    <div class="panel-head"><div><h2>Search security person</h2></div></div>
     <div class="search-box"><input type="text" id="guardSearchInput" placeholder="Name, gate pass, mobile or designation (SG, FSG, CO, SS, SO)" value="${esc(S.guardSearchQuery||'')}"></div>
     ${!q?'':results.length===0?emptyState('search','No guard found','Check the spelling and try again.'):
     results.map(g=>{
@@ -5732,7 +5765,7 @@ function exportMasterDataExcel(view){
    into Master Data — see adminMasterDataGuardSearch() above. */
 function adminGuardProfile(){
   const g = findGuard(S.profileMobile);
-  if(!g) return emptyState('warn','Guard not found','');
+  if(!g) return emptyState('warn','Security person not found','');
   const atts = allAttemptsForGuard(g.mobile);
   const attemptedExamIds = new Set(atts.map(a=>a.examId));
   const totalExams = DB.exams.length;
@@ -5789,7 +5822,7 @@ function adminGuardProfile(){
     </div>
   </div>
   <div class="card" style="margin-bottom:16px;">
-    <div class="panel-head"><div><h2>Missed exams</h2><p>These are the exams this guard has not attempted yet, by month.</p></div></div>
+    <div class="panel-head"><div><h2>Missed exams</h2></div></div>
     ${missedByMonth.length===0?emptyState('check','No exams missed','This guard has attempted all published exams.'):
     missedByMonth.map(x=>`
       <div style="margin-bottom:14px;">
