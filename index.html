@@ -1549,6 +1549,7 @@ async function loadGuardQuestions(ids){
   }catch(err){ console.error('question load failed', err); ids.forEach(id=>{ Q_ERR[id] = Date.now(); }); }
 }
 async function loadAllData(){
+  await loadHrBatches();
   /* admins table is intentionally NOT fetched here (admin login goes through RPC).
      Admin: sab kuch (paginated). Guard: months + exams + sirf apne attempts + apni guard row.
      Logged-out: sirf months + exams. Questions guards ke liye lazy-load hote hain. */
@@ -1742,7 +1743,7 @@ function listDetailHtml(kind, scope, q, searchVal, suffix){
     if(kind==='attend') head.push('Last attended on');
     rows = guardRows(kind==='registered' ? recByReg(DB.guards)
       : kind==='attend' ? recByAtt(DB.guards.filter(g=>attended.has(g.mobile)), scope.atts)
-      : recByReg(onlyLinkOnly(scope.exList||scope.exams) ? [] : DB.guards.filter(g=>!attended.has(g.mobile))), kind==='attend' ? scope.atts : null);
+      : recByReg(onlyLinkOnly(scope.exList||scope.exams) ? [] : expectedGuards(scope.exList||scope.exams).filter(g=>!attended.has(g.mobile))), kind==='attend' ? scope.atts : null);
     mono = kind==='attend' ? [0,2,3,5,6] : [0,2,3,5];
   } else if(kind.indexOf('post:')===0){
     const pp = kind.slice(5);
@@ -1756,7 +1757,7 @@ function listDetailHtml(kind, scope, q, searchVal, suffix){
     const src = kind==='exams' ? scope.exams : DB.exams.filter(e=>e.locked);
     const exs = src.slice().sort((a,b)=>{ const ma=monthById(a.monthId), mb=monthById(b.monthId); return ((ma&&ma.year)||0)-((mb&&mb.year)||0) || ((ma&&ma.monthNum)||0)-((mb&&mb.monthNum)||0) || a.createdAt-b.createdAt; });
     rows = exs.filter(e=>{ if(!q) return true; const m=monthById(e.monthId); return examLabel(e).toLowerCase().includes(q) || (m&&m.label.toLowerCase().includes(q)); })
-      .map((e,i)=>{ const m=monthById(e.monthId); const set=new Set(DB.attempts.filter(a=>a.examId===e.id).map(a=>a.guardMobile)); const na=isLinkOnlyExam(e)?0:DB.guards.filter(g=>!set.has(g.mobile)).length;
+      .map((e,i)=>{ const m=monthById(e.monthId); const set=new Set(DB.attempts.filter(a=>a.examId===e.id).map(a=>a.guardMobile)); const na=isLinkOnlyExam(e)?0:expectedGuards([e]).filter(g=>!set.has(g.mobile)).length;
         return [i+1, esc(m?m.label:'-'), esc((e.nameEn||'').trim()||(e.nameHi||'').trim()||'-'), esc(e.examType||'-'), String(questionsForExam(e.id).length),
           `<span class="name-link" style="color:var(--green);" data-examlist="ea:${esc(e.id)}">${set.size}</span>`,
           `<span class="name-link" style="color:var(--red);" data-examlist="en:${esc(e.id)}">${na}</span>`, e.locked?'Locked':'Open']; });
@@ -1767,7 +1768,7 @@ function listDetailHtml(kind, scope, q, searchVal, suffix){
     title = (t==='ea'?'Attend':'Not Attend') + (ex ? ' \u2014 ' + (((ex.nameEn||'').trim()||examLabel(ex)) + ' (' + (ex.examType||'-') + ')') : '');
     head = ['S.No.','Name','Gate pass','Mobile','Designation','Registered on'];
     if(t==='ea') head.push('Attended on');
-    { const exAtts = DB.attempts.filter(a=>a.examId===id); const gl = (t==='en' && isLinkOnlyExam(ex)) ? [] : DB.guards.filter(g=> (t==='ea') === set.has(g.mobile)); rows = guardRows(t==='ea' ? recByAtt(gl, exAtts) : recByReg(gl), t==='ea' ? exAtts : null); }
+    { const exAtts = DB.attempts.filter(a=>a.examId===id); const gl = (t==='en' && isLinkOnlyExam(ex)) ? [] : expectedGuards(ex?[ex]:[]).filter(g=> (t==='ea') === set.has(g.mobile)); rows = guardRows(t==='ea' ? recByAtt(gl, exAtts) : recByReg(gl), t==='ea' ? exAtts : null); }
     mono = t==='ea' ? [0,2,3,5,6] : [0,2,3,5];
   } else if(kind==='gpass' || kind==='gfail'){
     title = kind==='gpass' ? 'Pass' : 'Fail';
@@ -1955,7 +1956,7 @@ const ICONS = {
 };
 function icon(name, size){ return `<span class="ic" style="--ic-size:${size||18}px;">${ICONS[name]||''}</span>`; }
 
-let DB = {guards:[], admins:[], months:[], exams:[], questions:[], attempts:[]};
+let DB = {guards:[], admins:[], months:[], exams:[], questions:[], attempts:[], hrBatches:[], hrReady:false};
 /* ---- site settings (editable footer / contact info, theme, footer visibility) ----
    Backed by a small `settings` table (one row, id='site') when it exists,
    with a localStorage mirror so these still apply instantly and even
@@ -2533,6 +2534,130 @@ window.addEventListener('popstate', async ()=>{
 
 function findGuard(mobile){ return DB.guards.find(g=>g.mobile===mobile); }
 function findAdmin(mobile){ return DB.admins.find(a=>a.mobile===mobile); }
+/* ============ HUMAN RIGHTS EXAM: QUARTERLY BATCHES (from 2027) ============
+   Each security person belongs to one quarter per year (table hr_batches).
+   A "Human rights" exam is shown only to that quarter's batch, once a year. */
+const HR_TYPE = 'Human rights', HR_START_YEAR = 2027;
+const HR_Q_LABEL = ['Q1 (Jan–Mar)','Q2 (Apr–Jun)','Q3 (Jul–Sep)','Q4 (Oct–Dec)'];
+function hrQuarterOf(monthNum){ return Math.floor(monthNum/3)+1; }
+function hrBatchOf(mobile, year){ return (DB.hrBatches||[]).find(b=>b.guardMobile===mobile && b.year===year) || null; }
+function hrAttemptFor(mobile, year){
+  return DB.attempts.find(a=>{
+    if(a.guardMobile!==mobile) return false;
+    const e = examById(a.examId), m = e && monthById(e.monthId);
+    return !!m && e.examType===HR_TYPE && m.year===year;
+  }) || null;
+}
+/* true = this person is expected to take this exam. Every non-HR exam is for everyone. */
+function hrAllows(mobile, ex){
+  if(!DB.hrReady || !ex || ex.examType!==HR_TYPE) return true;
+  const m = monthById(ex.monthId);
+  if(!m || m.year==null || m.monthNum==null || m.year<HR_START_YEAR) return true;
+  if(DB.attempts.some(a=>a.guardMobile===mobile && a.examId===ex.id)) return true;
+  const b = hrBatchOf(mobile, m.year);
+  return !!b && b.quarter===hrQuarterOf(m.monthNum) && !hrAttemptFor(mobile, m.year);
+}
+function expectedGuards(exList){ return exList.length ? DB.guards.filter(g=>exList.some(e=>hrAllows(g.mobile,e))) : DB.guards; }
+async function loadHrBatches(){
+  try{
+    const mine = SESSION && SESSION.role==='guard' ? SESSION.mobile : null;
+    const rows = await fetchAllRows(()=>{ const q = sb.from('hr_batches').select('*'); return mine ? q.eq('guard_mobile', mine) : q.order('year'); }, 'guard_mobile');
+    DB.hrBatches = rows.map(toCamel); DB.hrReady = true;
+  }catch(err){
+    /* table not created yet: the site keeps working as before */
+    if(/42P01|PGRST205|hr_batches/.test(String(err.code||'')+' '+String(err.message||''))){ DB.hrBatches = []; DB.hrReady = false; }
+    else throw err;
+  }
+}
+function hrGuardNote(){
+  if(!DB.hrReady) return '';
+  const y = Math.max(HR_START_YEAR, new Date().getFullYear());
+  const b = hrBatchOf(SESSION.mobile, y);
+  if(!b) return '';
+  const done = hrAttemptFor(SESSION.mobile, y);
+  return `<div class="card" style="margin-bottom:14px;"><b>Human Rights exam ${y}:</b> your batch is ${HR_Q_LABEL[b.quarter-1]}. ${done?'Completed.':'Pending.'}</div>`;
+}
+/* ---- admin screen ---- */
+function hrPlanYear(){ return S.hrYear || Math.max(HR_START_YEAR, new Date().getFullYear()); }
+function hrFirstOpenQuarter(year){
+  const now = new Date();
+  if(year>now.getFullYear()) return 1;
+  if(year<now.getFullYear()) return 5;
+  return hrQuarterOf(now.getMonth());
+}
+function hrRows(year){
+  return DB.guards.map(g=>{
+    const b = hrBatchOf(g.mobile, year), att = hrAttemptFor(g.mobile, year);
+    let quarter = b ? b.quarter : 0;
+    if(att){ const m = monthById(examById(att.examId).monthId); quarter = hrQuarterOf(m.monthNum); }
+    const status = att ? 'Completed' : !quarter ? 'Not assigned' : quarter<hrFirstOpenQuarter(year) ? 'Missed' : 'Pending';
+    return {g, quarter, att, status};
+  }).sort((a,b)=>(a.quarter||9)-(b.quarter||9) || String(a.g.name).localeCompare(String(b.g.name)));
+}
+function adminHrPlan(){
+  if(!DB.hrReady) return `<div class="card"><h2>Human Rights plan</h2><p>Database setup is pending. Run <b>hr_quarterly_setup.sql</b> once in the Supabase SQL Editor, then reload this page.</p></div>`;
+  const year = hrPlanYear(), rows = hrRows(year), f = S.hrFilter||0;
+  const years = [HR_START_YEAR, HR_START_YEAR+1, HR_START_YEAR+2, HR_START_YEAR+3];
+  if(!years.includes(year)) years.push(year);
+  const count = st => rows.filter(r=>r.status===st).length;
+  const list = f ? rows.filter(r=>r.quarter===f) : rows;
+  return `
+  <div class="card">
+    <div class="panel-head"><div><h2>Human Rights plan ${year}</h2><p>${rows.length} registered · ${count('Completed')} completed · ${count('Pending')} pending · ${count('Missed')} missed · ${count('Not assigned')} not assigned</p></div></div>
+    <div class="field" style="max-width:200px;"><label>Year</label><select id="hrYear">${years.map(y=>`<option ${y===year?'selected':''}>${y}</option>`).join('')}</select></div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;">
+      <button class="btn btn-primary btn-sm" data-hr="assign">Assign unassigned (${count('Not assigned')})</button>
+      <button class="btn btn-sm" data-hr="carry">Move missed to next quarters (${count('Missed')})</button>
+      <button class="btn btn-sm" data-hr="excel">Export to Excel</button>
+    </div>
+  </div>
+  <div class="stat-row">${[1,2,3,4].map(q=>{ const in_=rows.filter(r=>r.quarter===q); return `<div class="stat-box clickable" data-hrq="${q}"><div class="n">${in_.length}</div><div class="l">${HR_Q_LABEL[q-1]}${f===q?' ✓':''}</div><span class="pct">${in_.filter(r=>r.att).length} done</span></div>`; }).join('')}</div>
+  <div class="card">
+    ${list.length===0?emptyState('search','No security personnel here','Assign batches using the button above.'):`
+    <div class="table-wrap"><table><thead><tr><th>S.No.</th><th>Name</th><th>Gate pass</th><th>Designation</th><th>Quarter</th><th>Status</th></tr></thead><tbody>
+    ${list.map((r,i)=>`<tr><td class="mono">${i+1}</td><td>${esc(r.g.name)}</td><td class="mono">${esc(r.g.gatePass)}</td><td>${esc(r.g.post)}</td>
+      <td><select data-hrmove="${esc(r.g.mobile)}" ${r.att?'disabled':''}>${r.quarter?'':'<option value="0" selected>-</option>'}${[1,2,3,4].map(q=>`<option value="${q}" ${q===r.quarter?'selected':''}>Q${q}</option>`).join('')}</select></td><td>${r.status}</td></tr>`).join('')}
+    </tbody></table></div>`}
+  </div>`;
+}
+/* splits people evenly over the open quarters, mixing designations */
+function hrSpread(year, people, moving){
+  const first = hrFirstOpenQuarter(year);
+  if(first>4) return [];
+  const skip = new Set(moving.map(g=>g.mobile)), load = [0,0,0,0];
+  hrRows(year).forEach(r=>{ if(r.quarter && !skip.has(r.g.mobile)) load[r.quarter-1]++; });
+  return people.slice().sort((a,b)=>String(a.post).localeCompare(String(b.post)) || String(a.name).localeCompare(String(b.name))).map(g=>{
+    let best = first;
+    for(let q=first+1;q<=4;q++) if(load[q-1]<load[best-1]) best = q;
+    load[best-1]++;
+    return {guardMobile:g.mobile, year, quarter:best};
+  });
+}
+async function hrSave(list){
+  const { error } = await sb.rpc('hr_set_batches', {p_token: SESSION.token, p_rows: list.map(toSnake)});
+  if(error){ await uiAlert('Could not save the batches.\n\n'+error.message); return; }
+  await loadHrBatches(); patch({}); showConfirmToast('Batches saved');
+}
+function bindAdminHrPlan(){
+  const sel = document.getElementById('hrYear');
+  if(sel) sel.addEventListener('change',()=>patch({hrYear:Number(sel.value)}));
+  document.querySelectorAll('[data-hrq]').forEach(el=>el.addEventListener('click',()=>{ const q=Number(el.getAttribute('data-hrq')); patch({hrFilter: S.hrFilter===q?0:q}); }));
+  document.querySelectorAll('[data-hrmove]').forEach(el=>el.addEventListener('change',()=>hrSave([{guardMobile:el.getAttribute('data-hrmove'), year:hrPlanYear(), quarter:Number(el.value)}])));
+  document.querySelectorAll('[data-hr]').forEach(el=>el.addEventListener('click',async ()=>{
+    const year = hrPlanYear(), act = el.getAttribute('data-hr'), rows = hrRows(year);
+    if(act==='excel'){
+      const ws = XLSX.utils.aoa_to_sheet([['S.No.','Name','Gate pass','Mobile','Designation','Year','Quarter','Status']].concat(rows.map((r,i)=>[i+1,r.g.name,r.g.gatePass,r.g.mobile,r.g.post,year,r.quarter?HR_Q_LABEL[r.quarter-1]:'-',r.status])));
+      ws['!cols'] = [6,28,16,14,24,8,14,14].map(w=>({wch:w}));
+      const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'HR plan '+year);
+      downloadWorkbook(wb, 'Human_Rights_Plan_'+year+'.xlsx'); return;
+    }
+    const people = rows.filter(r=>r.status===(act==='assign'?'Not assigned':'Missed')).map(r=>r.g);
+    if(!people.length){ await uiAlert('There is nobody to move.'); return; }
+    const list = hrSpread(year, people, people);
+    if(!list.length){ await uiAlert('No quarter is left in '+year+'.'); return; }
+    if(await uiConfirm('Assign '+list.length+' security personnel to the open quarters of '+year+'?')) hrSave(list);
+  }));
+}
 function monthsSorted(){
   return DB.months.slice().sort((a,b)=>{
     const ay = a.year!=null?a.year:9999, am = a.monthNum!=null?a.monthNum:0;
@@ -2566,7 +2691,7 @@ function monthsForGuardAll(){
   });
 }
 /* exams a security person may see in a month: not link-only, not locked */
-function guardVisibleExamsForMonth(monthId){ return guardExamsForMonth(monthId).filter(e=>!e.locked); }
+function guardVisibleExamsForMonth(monthId){ return guardExamsForMonth(monthId).filter(e=>!e.locked && hrAllows(SESSION.mobile, e)); }
 function examsForMonth(monthId){ return DB.exams.filter(e=>e.monthId===monthId).sort((a,b)=>a.createdAt-b.createdAt); }
 /* what a security person sees in a month: everything EXCEPT link-only (Pre/Post OJT) exams */
 function guardExamsForMonth(monthId){ return examsForMonth(monthId).filter(e=>!isLinkOnlyExam(e)); }
@@ -2613,8 +2738,10 @@ function masterDataAttendance(){
   const { examsToCheck } = masterDataExamsToCheck();
   const attend = [], notAttend = [];
   DB.guards.forEach(g=>{
+    const reqd = examsToCheck.filter(ex=>hrAllows(g.mobile, ex));
+    if(examsToCheck.length && !reqd.length) return;
     if(onlyLinkOnly(examsToCheck) && !examsToCheck.every(ex=>DB.attempts.some(a=>a.guardMobile===g.mobile && a.examId===ex.id))) return;
-    const attemptedAll = examsToCheck.length>0 && examsToCheck.every(ex=>DB.attempts.some(a=>a.guardMobile===g.mobile && a.examId===ex.id));
+    const attemptedAll = reqd.length>0 && reqd.every(ex=>DB.attempts.some(a=>a.guardMobile===g.mobile && a.examId===ex.id));
     (attemptedAll?attend:notAttend).push(g);
   });
   return { attend, notAttend };
@@ -2631,7 +2758,7 @@ function examLabel(ex){
   return ex.examType || name || 'Exam';
 }
 function missedExamTypesFor(mobile, examsToCheck){
-  const missed = examsToCheck.filter(ex=>!DB.attempts.some(a=>a.guardMobile===mobile && a.examId===ex.id));
+  const missed = examsToCheck.filter(ex=>hrAllows(mobile, ex) && !DB.attempts.some(a=>a.guardMobile===mobile && a.examId===ex.id));
   return [...new Set(missed.map(ex=>ex.examType || ex.nameEn || ex.nameHi || 'Exam'))];
 }
 
@@ -3123,6 +3250,7 @@ function screenGuardDashboard(){
   <div class="panel-head"><div><h2>Select month</h2></div>
     <button class="btn btn-sm" data-act="myexams">${icon('doc',15)} My previous exams</button>
   </div>
+  ${hrGuardNote()}
   ${months.length===0 ? emptyState('empty','No month is open right now','The admin will unlock this month\'s exams soon. Please check back later.') :
   `<div class="grid">${months.map(m=>{
     const exams = guardVisibleExamsForMonth(m.id);
@@ -3619,6 +3747,7 @@ function adminSidebarHtml(){
     ['dashboard',icon('dashboard',15),'Dashboard'],
     ['months',icon('calendar',15),'Months &amp; Exams'],
     ['masterdata',icon('chart',15),'Master Data'],
+    ['hrplan',icon('users',15),'Human Rights Plan'],
     ['results',icon('clipboard',15),'Results'],
     ['settings',icon('gear',15),'Site Settings'],
   ];
@@ -3633,6 +3762,7 @@ function adminSidebarHtml(){
 function adminContent(tab){
   if(tab==='dashboard') return S.dashView ? adminDashDetail() : adminDashboard();
   if(tab==='masterdata') return adminMasterData();
+  if(tab==='hrplan') return adminHrPlan();
   if(tab==='months') return adminMonths();
   if(tab==='exam') return adminExamQuestions();
   if(tab==='results') return adminResults();
@@ -3646,6 +3776,7 @@ function bindAdminDashboard(){
 function bindAdminContent(tab){
   if(tab==='dashboard') return S.dashView ? bindDashDetail() : bindAdminDashboard_();
   if(tab==='masterdata') return bindAdminMasterData();
+  if(tab==='hrplan') return bindAdminHrPlan();
   if(tab==='months') return bindAdminMonths();
   if(tab==='exam') return bindAdminExamQuestions();
   if(tab==='results') return bindAdminResults();
@@ -3773,7 +3904,7 @@ function adminDashboard(){
   /* ---- headline numbers ---- */
   const attemptedGuards = new Set(atts.map(a=>a.guardMobile));
   const partPct = nG ? attemptedGuards.size/nG*100 : 0;
-  const notAttN = onlyLinkOnly(exams) ? 0 : Math.max(0,nG-attemptedGuards.size);
+  const notAttN = onlyLinkOnly(exams) ? 0 : expectedGuards(exams).filter(g=>!attemptedGuards.has(g.mobile)).length;
   const sumScore = atts.reduce((s,a)=>s+(a.score||0),0), sumTotal = atts.reduce((s,a)=>s+(a.total||0),0);
   const avgPct = sumTotal ? sumScore/sumTotal*100 : 0;
   const passed = atts.filter(a=>isPassed(a.score,a.total)).length;
@@ -5265,7 +5396,7 @@ function adminResults(){
   const examsAttemptedCount = new Set(DB.attempts.map(a=>a.examId).filter(id=>DB.exams.some(e=>e.id===id))).size;
   const scopeExList = isAll ? exams : exams.filter(e=>e.id===selExam);
   const attSet = new Set(allAttempts.map(a=>a.guardMobile));
-  const notAttCount = onlyLinkOnly(scopeExList) ? 0 : DB.guards.filter(g=>!attSet.has(g.mobile)).length;
+  const notAttCount = onlyLinkOnly(scopeExList) ? 0 : expectedGuards(scopeExList).filter(g=>!attSet.has(g.mobile)).length;
   const pf = passFailFor(attSet, scopeExList);
   const scopeTxt = isAll?'(this month)':'(this exam)';
   return `
@@ -5504,11 +5635,12 @@ function buildMonthSummarySheet(months, onlyTypeFilter){
     exams.forEach(ex=>{
       const set = new Set(DB.attempts.filter(a=>a.examId===ex.id).map(a=>a.guardMobile));
       body.push(mk(++n, m.label, ex.examType||'-', (ex.nameEn||'').trim()||(ex.nameHi||'').trim()||examLabel(ex), reg, set.size, passFailFor(set,[ex]), isLinkOnlyExam(ex)));
+      if(ex.examType===HR_TYPE){ const r = body[body.length-1], need = expectedGuards([ex]).filter(g=>!set.has(g.mobile)).length; r[4] = set.size+need; r[6] = pctStr(set.size,r[4]); r[7] = need; r[8] = pctStr(need,r[4]); }
       kinds.push('exam');
     });
     /* month total counts regular exams; OJT is included only when the month has nothing else */
     const reqd = onlyLinkOnly(exams) ? exams : exams.filter(e=>!isLinkOnlyExam(e));
-    const allSet = new Set(DB.guards.filter(g=>reqd.every(ex=>DB.attempts.some(a=>a.guardMobile===g.mobile && a.examId===ex.id))).map(g=>g.mobile));
+    const allSet = new Set(DB.guards.filter(g=>reqd.every(ex=>!hrAllows(g.mobile,ex) || DB.attempts.some(a=>a.guardMobile===g.mobile && a.examId===ex.id))).map(g=>g.mobile));
     body.push(mk('', m.label, 'Month total', 'Attempted all ' + reqd.length + ' exam' + (reqd.length===1?'':'s'), reg, allSet.size, passFailFor(allSet,reqd), onlyLinkOnly(exams)));
     kinds.push('total');
   });
