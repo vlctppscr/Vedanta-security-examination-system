@@ -2573,7 +2573,7 @@ function hrGuardNote(){
   if(!DB.hrReady) return '';
   const y = Math.max(HR_START_YEAR, new Date().getFullYear());
   const b = hrBatchOf(SESSION.mobile, y);
-  if(!b) return '';
+  if(!b || !b.quarter) return '';
   const done = hrAttemptFor(SESSION.mobile, y);
   return `<div class="card" style="margin-bottom:14px;"><b>Human Rights exam ${y}:</b> your batch is ${HR_Q_LABEL[b.quarter-1]}. ${done?'Completed.':'Pending.'}</div>`;
 }
@@ -2590,7 +2590,7 @@ function hrRows(year){
     const b = hrBatchOf(g.mobile, year), att = hrAttemptFor(g.mobile, year);
     let quarter = b ? b.quarter : 0;
     if(att){ const m = monthById(examById(att.examId).monthId); quarter = hrQuarterOf(m.monthNum); }
-    const status = att ? 'Completed' : !quarter ? 'Not assigned' : quarter<hrFirstOpenQuarter(year) ? 'Missed' : 'Pending';
+    const status = att ? 'Completed' : (b && b.quarter===0) ? 'Skipped' : !quarter ? 'Not assigned' : quarter<hrFirstOpenQuarter(year) ? 'Missed' : 'Pending';
     return {g, quarter, att, status};
   }).sort((a,b)=>(a.quarter||9)-(b.quarter||9) || String(a.g.name).localeCompare(String(b.g.name)));
 }
@@ -2601,7 +2601,7 @@ function adminHrPlan(){
   const list = f ? rows.filter(r=>r.quarter===f) : rows;
   return `
   <div class="card" style="margin-bottom:18px;">
-    <div class="panel-head"><div><h2>Human Rights plan ${year}</h2><p>${rows.length} registered · ${count('Completed')} completed · ${count('Pending')} pending · ${count('Missed')} missed · ${count('Not assigned')} not assigned</p></div></div>
+    <div class="panel-head"><div><h2>Human Rights plan ${year}</h2><p>${rows.length} registered · ${count('Completed')} completed · ${count('Pending')} pending · ${count('Missed')} missed · ${count('Not assigned')} not assigned · ${count('Skipped')} skipped</p></div></div>
     <style>#hrYear::-webkit-inner-spin-button{opacity:1;}</style>
     <div class="field" style="max-width:200px;"><label>Year</label><input type="number" id="hrYear" min="${HR_START_YEAR}" max="2100" step="1" value="${year}"></div>
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;">
@@ -2617,9 +2617,28 @@ function adminHrPlan(){
     <p id="hrNoMatch" style="display:none;color:var(--muted);">No security personnel found.</p>
     <div class="table-wrap"><table><thead><tr><th>S.No.</th><th>Name</th><th>Gate pass</th><th>Designation</th><th>Quarter</th><th>Status</th></tr></thead><tbody>
     ${list.map((r,i)=>`<tr data-find="${esc([r.g.name,r.g.gatePass,r.g.post,POST_FULL[r.g.post]||'',r.g.mobile].join(' | ').toLowerCase())}"><td class="mono">${i+1}</td><td>${esc(r.g.name)}</td><td class="mono">${esc(r.g.gatePass)}</td><td>${esc(r.g.post)}</td>
-      <td><select data-hrmove="${esc(r.g.mobile)}" ${r.att?'disabled':''}>${r.quarter?'':'<option value="0" selected>-</option>'}${[1,2,3,4].map(q=>`<option value="${q}" ${q===r.quarter?'selected':''}>Q${q}</option>`).join('')}</select></td><td>${r.status}</td></tr>`).join('')}
+      <td><select data-hrmove="${esc(r.g.mobile)}" ${r.att?'disabled':''}><option value="0" ${r.quarter?'':'selected'}>-</option>${[1,2,3,4].map(q=>`<option value="${q}" ${q===r.quarter?'selected':''}>Q${q}</option>`).join('')}</select></td><td>${r.status}</td></tr>`).join('')}
     </tbody></table></div>`}
   </div>`;
+}
+/* same report layout as the other exported sheets */
+function exportHrPlanExcel(year){
+  const rows = hrRows(year);
+  if(!rows.length){ uiAlert('There is no data to export.'); return; }
+  const header = ['S.No.','Name','Gate Pass Number','Mobile','Designation','Year','Quarter','Status'], ncols = header.length;
+  const blank = ()=>new Array(ncols).fill('');
+  const count = st => rows.filter(r=>r.status===st).length;
+  const title = blank(); title[0] = 'Vedanta Limited Chhattisgarh Thermal Power Plant – Human Rights Exam Plan (' + year + ')';
+  const info = blank(); info[0] = 'Exam Type: ' + HR_TYPE + '   |   Year: ' + year + '   |   ' + HR_Q_LABEL.map((l,i)=>l+': '+rows.filter(r=>r.quarter===i+1).length).join('   |   ');
+  const segs = ['Total Registered: ' + rows.length, 'Completed: ' + count('Completed'), 'Missed: ' + count('Missed'), 'Pending: ' + count('Pending'), 'Not Assigned / Skipped: ' + count('Not assigned') + ' / ' + count('Skipped')];
+  const top = { starts:[0,1,2,3,4] }, counts = blank(); segs.forEach((t,i)=>{ counts[i] = t; });
+  const data = rows.map((r,i)=>[i+1, r.g.name, r.g.gatePass, r.g.mobile, r.g.post, year, r.quarter?HR_Q_LABEL[r.quarter-1]:'-', r.status]);
+  const ws = XLSX.utils.aoa_to_sheet([title, info, counts, blank(), header].concat(data));
+  ws['!cols'] = [20,28,20,22,36,10,16,16].map(w=>({wch:w}));
+  styleWorksheetPro(ws, 4);
+  styleReportTop(ws, top, ncols);
+  const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'HR Plan '+year);
+  downloadWorkbook(wb, 'Human_Rights_Plan_'+year+'.xlsx');
 }
 /* splits people evenly over the open quarters, mixing designations */
 function hrSpread(year, people, moving){
@@ -2660,12 +2679,7 @@ function bindAdminHrPlan(){
   document.querySelectorAll('[data-hrmove]').forEach(el=>el.addEventListener('change',()=>hrSave([{guardMobile:el.getAttribute('data-hrmove'), year:hrPlanYear(), quarter:Number(el.value)}])));
   document.querySelectorAll('[data-hr]').forEach(el=>el.addEventListener('click',async ()=>{
     const year = hrPlanYear(), act = el.getAttribute('data-hr'), rows = hrRows(year);
-    if(act==='excel'){
-      const ws = XLSX.utils.aoa_to_sheet([['S.No.','Name','Gate pass','Mobile','Designation','Year','Quarter','Status']].concat(rows.map((r,i)=>[i+1,r.g.name,r.g.gatePass,r.g.mobile,r.g.post,year,r.quarter?HR_Q_LABEL[r.quarter-1]:'-',r.status])));
-      ws['!cols'] = [6,28,16,14,24,8,14,14].map(w=>({wch:w}));
-      const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'HR plan '+year);
-      downloadWorkbook(wb, 'Human_Rights_Plan_'+year+'.xlsx'); return;
-    }
+    if(act==='excel'){ exportHrPlanExcel(year); return; }
     const people = rows.filter(r=>r.status===(act==='assign'?'Not assigned':'Missed')).map(r=>r.g);
     if(!people.length){ await uiAlert('There is nobody to move.'); return; }
     const list = hrSpread(year, people, people);
