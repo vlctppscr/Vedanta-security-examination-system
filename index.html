@@ -2597,14 +2597,13 @@ function hrRows(year){
 function adminHrPlan(){
   if(!DB.hrReady) return `<div class="card"><h2>Human Rights plan</h2><p>Database setup is pending. Run <b>hr_quarterly_setup.sql</b> once in the Supabase SQL Editor, then reload this page.</p></div>`;
   const year = hrPlanYear(), rows = hrRows(year), f = S.hrFilter||0;
-  const years = [HR_START_YEAR, HR_START_YEAR+1, HR_START_YEAR+2, HR_START_YEAR+3];
-  if(!years.includes(year)) years.push(year);
   const count = st => rows.filter(r=>r.status===st).length;
   const list = f ? rows.filter(r=>r.quarter===f) : rows;
   return `
-  <div class="card">
+  <div class="card" style="margin-bottom:18px;">
     <div class="panel-head"><div><h2>Human Rights plan ${year}</h2><p>${rows.length} registered · ${count('Completed')} completed · ${count('Pending')} pending · ${count('Missed')} missed · ${count('Not assigned')} not assigned</p></div></div>
-    <div class="field" style="max-width:200px;"><label>Year</label><select id="hrYear">${years.map(y=>`<option ${y===year?'selected':''}>${y}</option>`).join('')}</select></div>
+    <style>#hrYear::-webkit-inner-spin-button{opacity:1;}</style>
+    <div class="field" style="max-width:200px;"><label>Year</label><input type="number" id="hrYear" min="${HR_START_YEAR}" max="2100" step="1" value="${year}"></div>
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;">
       <button class="btn btn-primary btn-sm" data-hr="assign">Assign unassigned (${count('Not assigned')})</button>
       <button class="btn btn-sm" data-hr="carry">Move missed to next quarters (${count('Missed')})</button>
@@ -2614,8 +2613,10 @@ function adminHrPlan(){
   <div class="stat-row">${[1,2,3,4].map(q=>{ const in_=rows.filter(r=>r.quarter===q); return `<div class="stat-box clickable" data-hrq="${q}"><div class="n">${in_.length}</div><div class="l">${HR_Q_LABEL[q-1]}${f===q?' ✓':''}</div><span class="pct">${in_.filter(r=>r.att).length} done</span></div>`; }).join('')}</div>
   <div class="card">
     ${list.length===0?emptyState('search','No security personnel here','Assign batches using the button above.'):`
+    <div class="search-box"><input type="text" id="hrSearch" placeholder="Search by name, gate pass, designation or mobile no…" value="${esc(S.hrSearch||'')}"></div>
+    <p id="hrNoMatch" style="display:none;color:var(--muted);">No security personnel found.</p>
     <div class="table-wrap"><table><thead><tr><th>S.No.</th><th>Name</th><th>Gate pass</th><th>Designation</th><th>Quarter</th><th>Status</th></tr></thead><tbody>
-    ${list.map((r,i)=>`<tr><td class="mono">${i+1}</td><td>${esc(r.g.name)}</td><td class="mono">${esc(r.g.gatePass)}</td><td>${esc(r.g.post)}</td>
+    ${list.map((r,i)=>`<tr data-find="${esc([r.g.name,r.g.gatePass,r.g.post,POST_FULL[r.g.post]||'',r.g.mobile].join(' | ').toLowerCase())}"><td class="mono">${i+1}</td><td>${esc(r.g.name)}</td><td class="mono">${esc(r.g.gatePass)}</td><td>${esc(r.g.post)}</td>
       <td><select data-hrmove="${esc(r.g.mobile)}" ${r.att?'disabled':''}>${r.quarter?'':'<option value="0" selected>-</option>'}${[1,2,3,4].map(q=>`<option value="${q}" ${q===r.quarter?'selected':''}>Q${q}</option>`).join('')}</select></td><td>${r.status}</td></tr>`).join('')}
     </tbody></table></div>`}
   </div>`;
@@ -2639,8 +2640,22 @@ async function hrSave(list){
   await loadHrBatches(); patch({}); showConfirmToast('Batches saved');
 }
 function bindAdminHrPlan(){
-  const sel = document.getElementById('hrYear');
-  if(sel) sel.addEventListener('change',()=>patch({hrYear:Number(sel.value)}));
+  const yr = document.getElementById('hrYear');
+  if(yr) yr.addEventListener('change',()=>{
+    const y = Math.min(2100, Math.max(HR_START_YEAR, parseInt(yr.value,10) || HR_START_YEAR));
+    patch({hrYear:y});
+    const again = document.getElementById('hrYear'); if(again) again.focus();
+  });
+  const find = document.getElementById('hrSearch');
+  if(find){
+    const filter = ()=>{
+      const q = find.value.trim().toLowerCase(); S.hrSearch = find.value;
+      let shown = 0;
+      document.querySelectorAll('tr[data-find]').forEach(tr=>{ const ok = tr.getAttribute('data-find').includes(q); tr.style.display = ok?'':'none'; if(ok) shown++; });
+      document.getElementById('hrNoMatch').style.display = shown?'none':'';
+    };
+    find.addEventListener('input', filter); filter();
+  }
   document.querySelectorAll('[data-hrq]').forEach(el=>el.addEventListener('click',()=>{ const q=Number(el.getAttribute('data-hrq')); patch({hrFilter: S.hrFilter===q?0:q}); }));
   document.querySelectorAll('[data-hrmove]').forEach(el=>el.addEventListener('change',()=>hrSave([{guardMobile:el.getAttribute('data-hrmove'), year:hrPlanYear(), quarter:Number(el.value)}])));
   document.querySelectorAll('[data-hr]').forEach(el=>el.addEventListener('click',async ()=>{
