@@ -5642,6 +5642,50 @@ function exportExamExcel(examId, monthId, typeFilter){
   }
 }
 
+/* One file per month: a separate Attend / Not Attend sheet for every exam type. Same style as the Result export. */
+function exportAttendanceByTypeExcel(kind, monthId, typeFilter){
+  const isAtt = kind==='attend';
+  const exList = examsForMonth(monthId).filter(e=>!typeFilter || e.examType===typeFilter);
+  if(!exList.length){ alert('There is no exam in this month.'); return; }
+  const mRec = DB.months.find(x=>x.id===monthId) || {};
+  const header = isAtt
+    ? ['Sr. No.','Date','Time','Name','Gate Pass Number','Designation','Mobile','Exam Type','Total Marks','Achieved Marks','Passing Marks','Result']
+    : ['Sr. No.','Name','Gate Pass Number','Designation','Mobile','Exam Type'];
+  const wb = XLSX.utils.book_new(), used = new Set();
+  let total = 0;
+  exList.forEach(ex=>{
+    const type = ex.examType||'-';
+    const atts = DB.attempts.filter(a=>a.examId===ex.id).sort((a,b)=>a.submittedAt-b.submittedAt);
+    const set = new Set(atts.map(a=>a.guardMobile));
+    const missed = isLinkOnlyExam(ex) ? [] : expectedGuards([ex]).filter(g=>!set.has(g.mobile));
+    const topic = (ex.nameEn||'').trim()||(ex.nameHi||'').trim()||examLabel(ex);
+    const top = buildReportTop(topic, type, mRec.label||'', set.size, header.length, passFailFor(set,[ex]), isLinkOnlyExam(ex));
+    /* same Not Attend count as the Dashboard (matters for Human Rights batches) */
+    const reg = DB.guards.length;
+    top.rows[2][top.starts[2]] = 'Not Attend: ' + missed.length + ' (' + pctStr(missed.length,reg) + ')';
+    const data = isAtt
+      ? atts.map((a,i)=>{ const g=findGuard(a.guardMobile), dt=fmtDateTime(a.submittedAt);
+          return [i+1, dt.date, dt.time, g?g.name:a.guardMobile, g?g.gatePass:'-', g?g.post:'-', a.guardMobile, type, a.total, a.score, passMarkFor(a.total), resultWord(a.score,a.total)]; })
+      : recByReg(missed).map((g,i)=>[i+1, g.name, g.gatePass, g.post, g.mobile, type]);
+    total += data.length;
+    const headerRow = top.rows.length;
+    const ws = XLSX.utils.aoa_to_sheet(top.rows.concat([header], data));
+    ws['!cols'] = isAtt ? header.map(h=>({wch:Math.max(16,h.length+2)})) : [28,32,24,22,22,18].map(w=>({wch:w}));
+    styleWorksheetPro(ws, headerRow);
+    styleReportTop(ws, top, header.length);
+    const base = String(ex.examType||topic).replace(/[\\\/?*\[\]:]/g,' ').trim().slice(0,28) || 'Exam';
+    let name = base, n = 2;
+    while(used.has(name.toLowerCase())) name = base.slice(0,25) + ' ' + (n++);
+    used.add(name.toLowerCase());
+    XLSX.utils.book_append_sheet(wb, ws, name);
+  });
+  if(!total){ alert('There is no data to export.'); return; }
+  const mon = MONTH_NAMES[mRec.monthNum] || 'Month';
+  const filename = [mon, '-', typeFilter||'All Exam Types', isAtt?'Attend':'Not Attend', mRec.year||''].join(' ')
+    .replace(/[\\\/:*?"<>|]+/g,' ').replace(/\s+/g,' ').trim() + '.xlsx';
+  downloadWorkbook(wb, filename);
+}
+
 /* Month-wise summary workbook: one sheet, every month, every exam in it, plus a total row per month. */
 function buildMonthSummarySheet(months, onlyTypeFilter){
   const header = ['Sr. No.','Month','Exam Type','Exam Name','Registered','Attend','Attend %','Not Attend','Not Attend %','Pass','Pass %','Fail','Fail %'];
@@ -5740,7 +5784,7 @@ function adminMasterData(){
   </div>`}
   <div class="card" style="margin-bottom:16px;">
     <div class="panel-head"><div><h2>Master Data</h2></div>
-      <div class="mdhead-actions"><button class="btn btn-primary btn-sm" type="button" id="mdMasterExportBtn">⬇ Master Results Export</button><button class="btn btn-primary btn-sm" type="button" id="mdMonthSummaryBtn">⬇ Month Summary Export</button></div></div>
+      <div class="mdhead-actions"><button class="btn btn-primary btn-sm" type="button" id="mdMasterExportBtn">⬇ Master Results Export</button><button class="btn btn-primary btn-sm" type="button" id="mdMonthSummaryBtn">⬇ Month Summary Export</button><button class="btn btn-primary btn-sm" type="button" id="mdTypeAttendBtn">⬇ Attend Export</button><button class="btn btn-primary btn-sm" type="button" id="mdTypeNotAttendBtn">⬇ Not Attend Export</button></div></div>
     <div class="field-row">
       <div class="field" style="margin-bottom:0;">
         <label>Month</label>
@@ -5832,6 +5876,14 @@ function bindAdminMasterData(){
   });
   const mse = document.getElementById('mdMonthSummaryBtn');
   if(mse) mse.addEventListener('click', exportMonthSummaryExcel);
+  [['mdTypeAttendBtn','attend'],['mdTypeNotAttendBtn','notattend']].forEach(([id,kind])=>{
+    const b = document.getElementById(id);
+    if(b) b.addEventListener('click',()=>{
+      const { selMonthRec } = masterDataExamsToCheck();
+      if(!selMonthRec){ alert('Please select a month and year first.'); return; }
+      exportAttendanceByTypeExcel(kind, selMonthRec.id, S.mdExamType||'');
+    });
+  });
   const ets = document.getElementById('mdExamTypeSel');
   if(ets) ets.addEventListener('change',()=>patch({mdExamType: ets.value}));
   document.querySelectorAll('[data-mdbox]').forEach(el=>el.addEventListener('click',()=>{
